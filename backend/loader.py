@@ -433,7 +433,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
 
             if storage_dtype == "gguf":
                 with no_init_weights():
-                    with using_forge_operations(device=memory_management.cpu, dtype=memory_management.text_encoder_dtype(), manual_cast_enabled=False, extra_dtype=storage_dtype):
+                    with using_forge_operations(device=memory_management.cpu, dtype=memory_management.text_encoder_dtype(), manual_cast_enabled=True, extra_dtype=storage_dtype):
                         model = Qwen35_9B(config)
             else:
                 with no_init_weights():
@@ -651,7 +651,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
     return None
 
 
-def replace_state_dict(sd: dict[str, torch.Tensor], asd: dict[str, torch.Tensor], guess, path: os.PathLike):
+def replace_state_dict(sd: dict[str, torch.Tensor], asd: dict[str, torch.Tensor], metadata: dict, guess, path: os.PathLike):
     vae_key_prefix = guess.vae_key_prefix[0]
     text_encoder_key_prefix = guess.text_encoder_key_prefix[0]
 
@@ -664,7 +664,7 @@ def replace_state_dict(sd: dict[str, torch.Tensor], asd: dict[str, torch.Tensor]
     if path.endswith("gguf"):
         from backend.loader_gguf import gguf_remapping
 
-        asd = gguf_remapping(asd)
+        asd = gguf_remapping(asd, metadata)
 
     #   Qwen3-VL full encoder (text + vision tower). For Ideogram4 we only use
     #   the text tower, so strip the vision keys and lm_head BEFORE the branch
@@ -950,7 +950,11 @@ def replace_state_dict(sd: dict[str, torch.Tensor], asd: dict[str, torch.Tensor]
                 continue
             sd[f"{text_encoder_key_prefix}ministral3_3b.transformer.{k}"] = v
 
-    if "visual.blocks.0.attn.proj.weight" in asd:
+    if "visual.merger.linear_fc2.weight" in asd:
+        for k, v in asd.items():
+            if k.startswith("visual."):
+                sd[f"{text_encoder_key_prefix}qwen35_9b.transformer.model.{k}"] = v
+    elif "visual.blocks.0.attn.proj.weight" in asd:
         for k, v in asd.items():
             sd[f"{text_encoder_key_prefix}qwen25_7b.{k}"] = v
 
@@ -1047,9 +1051,10 @@ def split_state_dict(path: os.PathLike, additional_state_dicts: list[os.PathLike
     if isinstance(additional_state_dicts, list):
         for asd in additional_state_dicts:
             _asd, _meta = load_torch_file(asd, return_metadata=True)
-            _asd, _ = convert_quantization(_asd, _meta)
+            _asd, _meta = convert_quantization(_asd, _meta)
             _prev_sd_keys = set(sd.keys())
-            sd = replace_state_dict(sd, _asd, guess, asd)
+            sd = replace_state_dict(sd, _asd, _meta, guess, asd)
+            # remember which file actually supplied the text encoder, so a second pass can name it
             _routed = set(sd.keys()) - _prev_sd_keys
             _te_prefix = (guess.text_encoder_key_prefix[0] if getattr(guess, "text_encoder_key_prefix", None) else "")
             for _prefix in ("qwen3_vl.", "qwen3_8b.", "qwen3_06b.", "qwen3_4b.", "qwen3vl_4b.", "qwen25_7b.", "gemma2_2b.", "ministral3_3b.", "t5xxl.", "umt5xxl.", "clip.", "clip_g.", "clip_l."):

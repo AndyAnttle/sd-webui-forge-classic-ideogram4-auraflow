@@ -292,7 +292,6 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 - [X] Stealth Infotext *(removed upstream; restored in this fork — see [This Fork](#this-fork-ideogram-4--auraflow-maintenance))*
 - [X] `bitsandbytes` Support
 - [ ] `Nunchaku` Support
-- [ ] `GGUF` Support
 
 #### Optimizations
 
