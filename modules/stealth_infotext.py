@@ -29,6 +29,11 @@ def add_data(params, mode='Alpha', compressed=True):
         # keep their alpha (only the LSB of each alpha value is used, a change of at most 1/255).
         if params.image.mode != 'RGBA':
             params.image.putalpha(255)
+    if params.image.readonly:
+        # A 4-channel sample (Qwen-Image 2.1 decodes RGB + one extra channel) reaches us as an
+        # RGBA image whose pixels are mapped from the caller's array buffer, and Pillow marks
+        # such an image read-only. The LSB write needs a private mutable copy.
+        params.image = params.image.copy()
     width, height = params.image.size
     pixels = params.image.load()
     index = 0
@@ -42,7 +47,9 @@ def add_data(params, mode='Alpha', compressed=True):
             if mode == 'Alpha':
                 r, g, b, a = values
             else:
-                r, g, b = values
+                # a 4-channel sample (Qwen-Image 2.1 decodes an extra channel) keeps that
+                # channel untouched; the payload only goes into the R/G/B low bits
+                r, g, b = values[:3]
             if mode == 'Alpha':
                 a = (a & ~1) | int(binary_data[index])
                 index += 1
