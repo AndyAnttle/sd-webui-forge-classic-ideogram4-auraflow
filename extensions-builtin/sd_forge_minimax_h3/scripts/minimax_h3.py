@@ -43,8 +43,12 @@ class Script(scripts.Script):
         return self.panel.inputs
 
     def before_process(self, p, *args):
+        panel = getattr(self, "panel", None)
+        inputs = len(panel.inputs) if panel is not None else 0
+        if inputs and args and not isinstance(args[0], bool):
+            # an API caller that still sends the old order (Output first): no accordion to read, the preset gate decides
+            args = (True,) + tuple(args)
         lora = (None, 1.0)
-        inputs = len(self.panel.inputs) if getattr(self, "panel", None) is not None else 0
         # the LoRA name and weight travel last, so API callers that send only the first three values keep working
         if inputs and len(args) >= inputs - 1:
             lora = (args[-2], args[-1])

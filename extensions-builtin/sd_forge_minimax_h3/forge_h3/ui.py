@@ -6,6 +6,7 @@ import logging
 import gradio as gr
 
 from modules import shared
+from modules.ui_components import InputAccordion
 
 from .contracts import (
     AUDIO_SHIFT,
@@ -86,7 +87,13 @@ class Panel:
         self.tab = "img2img" if is_img2img else "txt2img"
         self.is_img2img = is_img2img
         self.saved = gr.State({"active": False})
-        with gr.Accordion("MiniMax H3", open=False, visible=True, elem_id=f"{self.tab}_h3_panel") as self.accordion:
+        # off by default and the panel itself is the switch: an open accordion = checked hidden checkbox = the
+        # extension runs, a closed one = it does not. Same InputAccordion as Ideogram 4 Studio, so a collapsed
+        # panel costs the generation nothing.
+        with InputAccordion(False, label="MiniMax H3", elem_id=f"{self.tab}_h3_panel") as self.enabled:
+            self.accordion = self.enabled.accordion
+            # never restored from ui-config: the panel always starts closed, the switch is the accordion itself
+            self.enabled.do_not_save_to_config = True
             self.output = gr.Radio(["Video", "Still image"], value="Video", label="Output",
                                    visible=not is_img2img, elem_id=f"{self.tab}_h3_output")
             self.audio = gr.Checkbox(value=True, label="Include generated audio", elem_id=f"{self.tab}_h3_audio")
@@ -209,8 +216,8 @@ class Panel:
 
     @property
     def inputs(self):
-        # the order integration.panel_media unpacks
-        return [self.output, self.audio, self.audio_shift, self.ref_media, self.keep_soundtrack, self.guide_video,
+        # the order integration.panel_media unpacks: the panel's own on/off switch first
+        return [self.enabled, self.output, self.audio, self.audio_shift, self.ref_media, self.keep_soundtrack, self.guide_video,
                 self.guide_soundtrack, self.guide_audio, self.guide_frame, self.control_model, self.control_video,
                 self.preprocessor, self.control_mask, self.control_source, self.control_strength, self.control_start,
                 self.control_end, self.control2_video, self.preprocessor2, self.control2_strength, self.control2_start,

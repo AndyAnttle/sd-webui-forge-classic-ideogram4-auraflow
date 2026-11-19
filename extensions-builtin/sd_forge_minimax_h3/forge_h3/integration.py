@@ -230,6 +230,14 @@ def _apply_lora(p, lora):
     p.prompt = f"{p.prompt} {loras.tag(name, weight)}".strip()
 
 
+def preset_selected(p) -> bool:
+    """Whether the MiniMax H3 preset is the selected one. Same override-then-options lookup as select_h3."""
+    from modules import shared
+    from modules_forge.presets import PresetArch
+    overrides = getattr(p, "override_settings", {}) or {}
+    return overrides.get("forge_preset", shared.opts.forge_preset) == PresetArch.h3.name
+
+
 def before_process(p, output, include_audio, audio_shift=AUDIO_SHIFT, lora=(None, 1.0), ref_audios=(), ref_videos=(), keep_soundtrack=True,
                    guide=None, ref_media=(), control=None, control2=None, soundtrack=GENERATED_SOUNDTRACK, upscale=None):
     """Before Forge loads the model: check the request and turn Frames into a single H3 generation."""
@@ -243,9 +251,18 @@ def before_process(p, output, include_audio, audio_shift=AUDIO_SHIFT, lora=(None
         raise
 
 
-def script_before_process(p, output, include_audio, audio_shift=AUDIO_SHIFT, *media, lora=(None, 1.0)):
+def script_before_process(p, enabled=True, output="Video", include_audio=True, audio_shift=AUDIO_SHIFT, *media, lora=(None, 1.0)):
     """before_process as Forge's script runner calls it: a rejected request prints one line instead of the traceback
-    Forge logs for any exception; the error stays pending and stops the generation when the model is first called."""
+    Forge logs for any exception; the error stays pending and stops the generation when the model is first called.
+
+    Two switches gate the whole extension, like Ideogram 4 Studio gates its panel:
+    the panel's own accordion (enabled) and the MiniMax H3 preset. While either is off the request keeps
+    p.h3_request None, so process/before_sampling/postprocess return at once and the generation runs exactly as
+    if the extension were not installed."""
+    p.h3_request = None
+    set_pending_error(None)
+    if not enabled or not preset_selected(p):
+        return
     try:
         before_process(p, output, include_audio, audio_shift, lora=lora, **panel_media(media))
     except H3Error as error:
