@@ -5,7 +5,11 @@ from modules import shared
 
 
 def add_stealth_pnginfo(params: ImageSaveParams):
-    stealth_pnginfo_option = shared.opts.data.get('stealth_pnginfo_option', 'Alpha')
+    # attribute access on opts falls back to the registered template default when the key is
+    # absent from a loaded config.json; a hardcoded .get(..., 'Alpha') fallback silently
+    # re-enabled the feature for every config written before it existed, overriding the opt-in
+    # default.
+    stealth_pnginfo_option = shared.opts.stealth_pnginfo_option
     if not stealth_pnginfo_option or stealth_pnginfo_option == 'None':
         return
     if not params.filename.endswith('.png') or params.pnginfo is None:
