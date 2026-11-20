@@ -1,183 +1,166 @@
-/* MOSS Studio - layout editor inside the generation area.
-   Colors come from the active Gradio theme variables, so the widget follows any theme. */
+/* MOSS Studio — layout editor inside the generation area.
+   Same token set and layout rules as ideogram4_studio: every color comes from the active
+   Gradio theme variables (no hardcoded dark chrome), the stage is sized by CSS aspect-ratio
+   (never measured in JS, so it works inside a collapsed accordion), and below ~700px — the
+   width of the Forge generation column — the panels stack into ONE column instead of squeezing
+   the canvas. */
 
-.ms {
-    display: flex;
-    flex-direction: column;
-    gap: .4rem;
-    padding: .25rem 0;
-}
+.ms { display: flex; flex-direction: column; gap: 8px; color: var(--body-text-color, #ddd); font-size: 13px; }
+.ms { container-type: inline-size; container-name: ms; }
 
-.ms-bar {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: .25rem;
-}
-
-.ms-b {
-    font-size: var(--input-text-size, .8rem);
-    padding: .3rem .55rem;
-    border-radius: var(--block-radius, 6px);
-    border: 1px solid var(--border-color-primary, #444);
-    background: var(--block-background-fill, #262626);
+/* ---------------------------------------------------------------- toolbar */
+.ms-bar { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+.ms-ic {
+    display: inline-flex; align-items: center; justify-content: center; text-align: center;
+    min-width: 32px; min-height: 30px; padding: 0 10px; box-sizing: border-box;
+    background: var(--button-secondary-background-fill, #333);
     color: var(--body-text-color, #ddd);
-    cursor: pointer;
-    line-height: 1.1;
+    border: 1px solid var(--input-border-color, #555);
+    border-radius: 5px; font-size: 13px; cursor: pointer; line-height: 1;
 }
-
-.ms-b:hover { border-color: var(--border-color-accent, #888); }
-.ms-b.bad { color: var(--color-accent-red, #f87171); }
-
-.ms-sep { width: 1px; height: 1.1rem; background: var(--border-color-primary, #444); margin: 0 .2rem; }
-
-.ms-status {
-    margin-left: auto;
-    font-size: .75rem;
-    opacity: .8;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-    max-width: 45ch;
+.ms-ic:hover { border-color: var(--color-accent, #3b82f6); }
+.ms-ic.on { background: var(--color-accent, #3b82f6); border-color: var(--color-accent, #3b82f6); color: #fff; }
+.ms-txt {
+    display: inline-flex; align-items: center; justify-content: center; min-height: 30px;
+    background: none; border: 1px solid var(--input-border-color, #555); color: inherit;
+    border-radius: 5px; padding: 3px 10px; font-size: 13px; cursor: pointer;
 }
+.ms-txt:hover { border-color: var(--color-accent, #3b82f6); }
+.ms-div { width: 1px; height: 18px; background: var(--input-border-color, #555); margin: 0 2px; }
+.ms-spacer { flex: 1 1 auto; }
+.ms-count { font-size: 11px; opacity: .6; }
+.ms-row { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 12px; }
+.ms-hint { font-size: 10px; opacity: .55; }
+
+.ms-aspects { display: flex; flex-wrap: wrap; gap: 4px; }
+.ms-achip {
+    background: none; border: 1px solid var(--input-border-color, #555); color: inherit;
+    border-radius: 4px; padding: 3px 6px; font-size: 11px; cursor: pointer;
+}
+.ms-achip:hover, .ms-achip.on { border-color: var(--color-accent, #3b82f6); }
+
+.ms-status { font-size: 11px; opacity: .85; }
 .ms-status.ok { color: var(--color-accent-green, #34d399); }
 .ms-status.bad, .ms-status.warn { color: var(--color-accent-orange, #fbbf24); }
 
-.ms-main {
-    display: flex;
-    gap: .5rem;
-    align-items: stretch;
-}
+/* ---------------------------------------------------------------- main split */
+.ms-main { display: grid; gap: 10px; align-items: stretch; grid-template-columns: minmax(280px, 1.15fr) minmax(320px, 1fr); }
+.ms-stage-col { min-width: 0; display: flex; flex-direction: column; gap: 4px; }
+.ms-num { width: 74px; box-sizing: border-box; }
 
-.ms-stage-wrap {
-    position: relative;
-    flex: 1 1 60%;
-    min-height: 380px;
-    max-height: 68vh;
-    overflow: hidden;
-    display: grid;
-    place-items: center;
-    background: var(--block-background-fill, #1e1e1e);
-    border: 1px solid var(--border-color-primary, #444);
-    border-radius: var(--block-radius, 6px);
-}
-
+/* the canvas: size comes from aspect-ratio written by the JS, so nothing is measured */
 .ms-stage {
-    position: relative;
-    background:
-        repeating-conic-gradient(var(--block-background-fill, #232323) 0% 25%, transparent 0% 50%) 0 0 / 32px 32px;
-    outline: 1px solid var(--border-color-accent, #666);
-    transform-origin: center center;
-    touch-action: none;
+    position: relative; width: 100%; aspect-ratio: 1 / 1;
+    background: var(--input-background-fill, #1c1c1c);
+    border: 1px solid var(--input-border-color, #555); border-radius: 6px;
+    overflow: hidden; touch-action: none; user-select: none; cursor: crosshair;
+}
+.ms-stage:focus { outline: none; }
+.ms-world { position: absolute; inset: 0; }
+.ms-grid {
+    position: absolute; inset: 0; pointer-events: none;
+    background-image: linear-gradient(to right, rgba(128,128,128,.15) 1px, transparent 1px),
+                      linear-gradient(to bottom, rgba(128,128,128,.15) 1px, transparent 1px);
+    background-size: 10% 10%;
 }
 
-.ms-box {
-    position: absolute;
-    box-sizing: border-box;
-    border: 2px solid var(--color-accent-blue, #60a5fa);
-    background: color-mix(in srgb, var(--color-accent-blue, #60a5fa) 12%, transparent);
-    cursor: move;
-    overflow: hidden;
-}
-
-.ms-box.ms-character { border-color: var(--color-accent-green, #34d399); background: color-mix(in srgb, var(--color-accent-green, #34d399) 12%, transparent); }
-.ms-box.ms-text { border-color: var(--color-accent-orange, #fbbf24); background: color-mix(in srgb, var(--color-accent-orange, #fbbf24) 12%, transparent); }
-.ms-box.ms-off { opacity: .3; border-style: dashed; }
+/* boxes get --c (border) and --fill (tint) from the JS, per item type */
+.ms-box { position: absolute; box-sizing: border-box; cursor: move; background: transparent; }
+.ms-box::after { content: ""; position: absolute; inset: 0; border: 2px solid var(--c, #3b82f6); pointer-events: none; }
+.ms-box:hover { background: var(--fill); }
+.ms-box.sel { background: var(--fill); box-shadow: 0 0 0 1.5px var(--color-accent, #3b82f6); }
+.ms-box.muted { opacity: .3; }
+.ms-box.muted::after { border-style: dashed; }
+.ms-draft { position: absolute; box-sizing: border-box; border: 2px dashed #9ca3af; background: rgba(156,163,175,.12); pointer-events: none; z-index: 9; }
 
 .ms-tag {
-    font-size: .62rem;
-    padding: 0 .25rem;
-    background: var(--body-text-color, #ddd);
-    color: var(--body-background-fill, #111);
-    display: inline-block;
-    white-space: nowrap;
+    position: absolute; top: 0; left: 0; transform: translateY(-100%);
+    display: inline-flex; align-items: center; gap: 3px;
+    font-size: 10px; line-height: 1.5; padding: 0 5px; white-space: nowrap;
+    max-width: 240px; overflow: hidden; border-radius: 3px 3px 0 0; pointer-events: none; color: #fff;
+}
+.ms-tag .tagn { font-weight: 700; }
+.ms-tag .tagt { display: none; overflow: hidden; text-overflow: ellipsis; max-width: 200px; }
+.ms-box:hover .ms-tag .tagt, .ms-box.sel .ms-tag .tagt { display: inline; }
+
+/* 8 resize handles, only on the selected box */
+.ms-h { position: absolute; width: 11px; height: 11px; background: #fff; border: 1px solid #333; border-radius: 2px; z-index: 2; }
+.ms-h.h-nw { top: -6px; left: -6px; cursor: nwse-resize; }
+.ms-h.h-n  { top: -6px; left: 50%; margin-left: -5px; cursor: ns-resize; }
+.ms-h.h-ne { top: -6px; right: -6px; cursor: nesw-resize; }
+.ms-h.h-e  { top: 50%; right: -6px; margin-top: -5px; cursor: ew-resize; }
+.ms-h.h-se { bottom: -6px; right: -6px; cursor: nwse-resize; }
+.ms-h.h-s  { bottom: -6px; left: 50%; margin-left: -5px; cursor: ns-resize; }
+.ms-h.h-sw { bottom: -6px; left: -6px; cursor: nesw-resize; }
+.ms-h.h-w  { top: 50%; left: -6px; margin-top: -5px; cursor: ew-resize; }
+
+/* inline prompt editor, sits inside the selected box */
+.ms-inline {
+    position: absolute; z-index: 12; box-sizing: border-box; resize: none;
+    background: rgba(18,20,24,.55); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    color: #fff; border: 2px solid var(--color-accent, #3b82f6);
+    border-radius: 4px; padding: 6px; font-size: 13px; font-family: inherit;
 }
 
-.ms-box-cap, .ms-box-text {
-    width: 100%;
-    border: 0;
-    background: transparent;
-    color: var(--body-text-color, #eee);
-    font-size: .72rem;
-    resize: none;
-    overflow: hidden;
-    padding: .1rem .2rem;
-    box-sizing: border-box;
+/* ---------------------------------------------------------------- side panels */
+.ms-side { min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+/* the box list grows to the column height (matches the canvas) instead of a fixed window */
+.ms-list-card { flex: 1 1 auto; min-height: 220px; }
+.ms-list-card .ms-list { flex: 1 1 auto; max-height: none; }
+/* below ~700px (the Forge side column) everything stacks into ONE column at the
+   full available width: canvas first, then the panels — never squeezed */
+@container ms (max-width: 700px) { .ms-main { grid-template-columns: 1fr; } }
+
+.ms-card { background: var(--block-background-fill, #222); border: 1px solid var(--input-border-color, #444); border-radius: 8px; padding: 8px; display: flex; flex-direction: column; gap: 6px; }
+.ms-cardhead { display: flex; align-items: center; gap: 6px; font-weight: 700; font-size: 11px; text-transform: uppercase; letter-spacing: .5px; opacity: .85; flex-wrap: wrap; }
+.ms-tiny {
+    display: inline-flex; align-items: center; justify-content: center; text-align: center;
+    min-height: 26px; padding: 2px 12px;
+    background: var(--button-secondary-background-fill, #333); color: inherit;
+    border: 1px solid var(--input-border-color, #555); border-radius: 5px;
+    font-size: 12px; cursor: pointer; line-height: 1.2;
 }
-.ms-box-text { font-weight: 600; }
+.ms-tiny:hover { border-color: var(--color-accent, #3b82f6); }
+.ms-tiny.bad { color: var(--color-accent-red, #f87171); }
 
-.ms-handle {
-    position: absolute;
-    right: -6px;
-    bottom: -6px;
-    width: 12px;
-    height: 12px;
-    background: var(--body-text-color, #ddd);
-    cursor: nwse-resize;
+.ms-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.ms-li {
+    display: flex; flex-direction: column; gap: 4px;
+    padding: 6px; border-radius: 6px; border: 1px solid var(--input-border-color, #444);
+    background: var(--input-background-fill, #1c1c1c); cursor: pointer; font-size: 12px;
 }
-
-.ms-side {
-    flex: 1 1 40%;
-    max-height: 68vh;
-    overflow-y: auto;
-    display: flex;
-    flex-direction: column;
-    gap: .4rem;
+.ms-li:hover { border-color: var(--input-border-color, #777); }
+.ms-li.sel { border-color: var(--color-accent, #3b82f6); }
+.ms-li.muted { opacity: .5; }
+.ms-li.muted .ms-snip { text-decoration: line-through; }
+.ms-empty { opacity: .6; font-size: 11px; padding: 6px; }
+.ms-li-top { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.ms-idx {
+    flex: none; min-width: 18px; height: 17px; padding: 0 4px; box-sizing: border-box;
+    display: inline-flex; align-items: center; justify-content: center;
+    border-radius: 4px; color: #fff; font-size: 10px; font-weight: 700;
 }
+.ms-type { display: inline-flex; cursor: pointer; opacity: .55; font-size: 11px; padding: 0 2px; }
+.ms-type input { width: 0; opacity: 0; margin: 0; }
+.ms-type:hover { color: var(--color-accent, #3b82f6); opacity: 1; }
+.ms-type input:checked + * { color: var(--color-accent, #3b82f6); opacity: 1; font-weight: 700; }
+.ms-snip { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; opacity: .8; font-size: 11px; }
+.ms-nums { display: flex; gap: 4px; }
+.ms-nums input { width: 62px; box-sizing: border-box; }
 
-.ms-sec {
-    border: 1px solid var(--border-color-primary, #444);
-    border-radius: var(--block-radius, 6px);
-    padding: .4rem;
-    background: var(--block-background-fill, #232323);
-    display: flex;
-    flex-direction: column;
-    gap: .3rem;
+/* fields */
+.ms-f { display: flex; flex-direction: column; gap: 3px; font-size: 11px; opacity: .9; }
+.ms-r { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; opacity: .8; }
+.ms-li-f, .ms-li input[type="text"], .ms-f textarea, .ms-f input, .ms-nums input, .ms-num, .ms-side select {
+    background: rgba(18,20,24,.45); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+    color: var(--body-text-color, #ddd);
+    border: 1px solid var(--input-border-color, #555); border-radius: 5px; padding: 5px 6px;
+    font-size: 12px; font-family: inherit; box-sizing: border-box;
 }
-
-.ms-h { font-size: .72rem; font-weight: 700; text-transform: uppercase; opacity: .7; }
-
-.ms-row, .ms-row2 { display: flex; align-items: center; gap: .3rem; flex-wrap: wrap; }
-.ms-row label { font-size: .72rem; opacity: .8; }
-.ms-row2 { flex-direction: column; align-items: stretch; }
-.ms-row2 input { width: 100%; box-sizing: border-box; }
-
-.ms input[type="number"] { width: 5.2rem; }
-.ms input[type="text"], .ms textarea {
-    background: var(--input-background-fill, #1a1a1a);
-    color: var(--input-text-color, #eee);
-    border: 1px solid var(--input-border-color, #444);
-    border-radius: var(--input-radius, 4px);
-    font-size: .78rem;
-    box-sizing: border-box;
-    width: 100%;
-    resize: none;
-    overflow: hidden;
+.ms-li textarea, .ms-li input[type="text"], .ms-f textarea, .ms-f input { width: 100%; }
+.ms-li-f { resize: none; overflow: hidden; }
+/* the exact-characters field of a text box is visually distinct */
+.ms-li-text { font-weight: 600; }
+.ms-li textarea:focus, .ms-li input:focus, .ms-f textarea:focus, .ms-f input:focus, .ms-num:focus {
+    outline: none; border-color: var(--color-accent, #3b82f6);
 }
-.ms select {
-    background: var(--input-background-fill, #1a1a1a);
-    color: var(--input-text-color, #eee);
-    border: 1px solid var(--input-border-color, #444);
-    border-radius: var(--input-radius, 4px);
-    font-size: .78rem;
-}
-
-.ms-f { display: flex; flex-direction: column; gap: .15rem; font-size: .7rem; opacity: .85; }
-.ms-r { font-size: .72rem; display: inline-flex; align-items: center; gap: .2rem; }
-
-.ms-list-sec { gap: .35rem; }
-
-.ms-item {
-    border: 1px solid var(--border-color-primary, #3a3a3a);
-    border-radius: var(--block-radius, 6px);
-    padding: .3rem;
-    display: flex;
-    flex-direction: column;
-    gap: .25rem;
-}
-.ms-item.ms-off { opacity: .45; }
-
-.ms-item-top { display: flex; align-items: center; gap: .35rem; flex-wrap: wrap; }
-
-.ms-nums { display: flex; gap: .2rem; }
-.ms-nums input { width: 4.2rem; }

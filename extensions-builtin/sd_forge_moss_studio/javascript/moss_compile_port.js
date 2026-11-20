@@ -263,3 +263,4 @@ window.mossStudio.compile = function compilePrompt(input) {
 
     return escapeParens(JSON.stringify(result));
 }
+;

@@ -2,24 +2,35 @@
 // Data channel: one hidden textbox (#moss_studio_state_t2i|i2i) carrying an OFFICIAL
 // MOSS-Image Layout draft (width/height/bbox_coord_space:"abs"/bbox_format:"xyxy"/summary/items).
 // The Python side compiles it with the official OpenMOSS compiler; nothing here invents a format.
-// compile/decompile are verbatim ports of the upstream sd_forge_json_builder ones, so the same
+// compile/decompile are ports of the upstream sd_forge_json_builder ones (namespaced), so the same
 // code is exercised by the Node round-trip test against the official Python compiler.
+//
+// Canvas model follows ideogram4_studio, deliberately:
+//  * the stage size is CSS aspect-ratio only - it is NEVER measured in pixels, so the studio
+//    works inside a collapsed accordion (clientWidth is 0 there);
+//  * boxes are positioned in % of the draft resolution;
+//  * drag on empty canvas draws a box, click selects, 8 handles resize, Delete removes,
+//    double-click opens the inline editor; the list and the canvas highlight the same item.
 (function () {
     "use strict";
 
     const LABELS = ["object", "character", "text"];
     const CANVAS_TYPES = ["single", "multi_panel", "collage"];
     const ASPECT_RATIOS = ["1:1", "2:3", "3:2", "3:4", "4:3", "4:5", "5:4", "9:16", "16:9", "21:9"];
-    const MIN_ZOOM = 0.2, MAX_ZOOM = 8;
+    // per-label colors: same three hues the model format distinguishes, kept readable on any theme
+    const LABEL_COLOR = { object: "#60a5fa", character: "#34d399", text: "#fbbf24" };
 
     const q = (sel, root) => (root || document).querySelector(sel);
     const qAll = (sel, root) => Array.from((root || document).querySelectorAll(sel));
     const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
     const round16 = (v) => Math.max(16, Math.round(v / 16) * 16);
-
-    // official compiler / inverse (upstream ports, namespaced so the upstream json_builder
-    // extension cannot shadow them) - they throw with the model's own reason
+    const hexRgba = (hex, a) => {
+        const m = /^#?([0-9a-f]{6})$/i.exec(String(hex || ""));
+        if (!m) return "rgba(96,165,250," + a + ")";
+        const n = parseInt(m[1], 16);
+        return `rgba(${(n >> 16) & 255},${(n >> 8) & 255},${n & 255},${a})`;
+    };
 
     function setStudioState(tab, obj) {
         const tb = q(`#moss_studio_state_${tab} textarea`) || q(`#moss_studio_state_${tab} input`);
@@ -32,7 +43,13 @@
     function genSize(tab) {
         const ids = tab === "i2i" ? ["#img2img_width", "#img2img_height"] : ["#txt2img_width", "#txt2img_height"];
         const get = (id) => { const el = q(id + " input") || q(id); const v = parseInt(el?.value); return Number.isFinite(v) && v > 0 ? v : 0; };
-        return { w: get(ids[0]) || 1024, h: get(ids[1]) || 1024, ids };
+        return { w: get(ids[0]) || 1024, h: get(ids[1]) || 1024 };
+    }
+    function setGenSize(tab, w, h) {
+        // the studio resolution IS the generation size; the tab sliders keep the truth
+        const ok1 = setTabField(tab, "width", w);
+        const ok2 = setTabField(tab, "height", h);
+        return ok1 && ok2;
     }
     function setTabField(tab, name, value) {
         const base = tab === "i2i" ? "img2img" : "txt2img";
@@ -87,37 +104,58 @@
             bbox_coord_space: "abs", bbox_format: "xyxy",
             summary: { caption: "", canvas: "single" },
             items: [],
-            studio: { disabled: [], showLabels: true },
         };
+        // studio-only: which items are switched off (by item id, so deleting one cannot re-enable
+        // another), and the label shown on the boxes
+        let disabledIds = new Set();
+        let showLabels = true;
+        let restored = false;
         try {
             const saved = JSON.parse(localStorage.getItem(LS_KEY) || "null");
-            if (saved && Array.isArray(saved.items)) state = Object.assign(state, saved);
+            if (saved && Array.isArray(saved.items)) {
+                state = Object.assign(state, saved);
+                const st = saved.studio || {};
+                showLabels = st.showLabels !== false;
+                // older drafts stored indices; map them to the ids they pointed at
+                if (Array.isArray(st.disabledIds)) disabledIds = new Set(st.disabledIds);
+                else if (Array.isArray(st.disabled)) disabledIds = new Set(st.disabled.map(i => (state.items[i] || {}).id).filter(Boolean));
+                restored = true;
+            }
         } catch { }
-        state.studio = Object.assign({ disabled: [], showLabels: true }, state.studio || {});
 
+        // first run: the studio follows the tab's current size. Once it has been configured it
+        // keeps its own choice, and any change there is written back into the tab sliders.
         const g0 = genSize(tab);
-        if (!state.width) state.width = g0.w;
-        if (!state.height) state.height = g0.h;
+        if (!restored) { state.width = g0.w; state.height = g0.h; }
+        if (!state.width || !state.height) { state.width = g0.w; state.height = g0.h; }
 
         let nextId = 1;
         const nid = () => (nextId++);
-        for (const it of state.items) if (it._id >= nextId) nextId = it._id + 1;
-        const disabledSet = () => new Set(state.studio.disabled);
+        for (const it of state.items) if (it.id >= nextId) nextId = it.id + 1;
+        state.items.forEach(it => { if (!it.id) it.id = nid(); });
 
-        const newItem = (label = "object") => {
+        let selected = null;                     // item id
+        let newType = "object";                  // what a drawn / added box becomes
+
+        const on = (it) => !disabledIds.has(it.id);
+        const byId = (id) => state.items.find(it => it.id === id) || null;
+
+        const newItem = (label, bbox) => ({
+            id: nid(), label,
+            caption: "", text: "",
+            bbox: bbox || defaultBox(),
+            tags: [], palette: [],
+        });
+        function defaultBox() {
             const m = Math.round(Math.min(state.width, state.height) * 0.1);
             const s = Math.round(Math.min(state.width, state.height) * 0.3);
-            return {
-                _id: nid(), label, caption: "", text: "",
-                bbox: [m, m, Math.min(state.width, m + s), Math.min(state.height, m + s)],
-                tags: [], palette: [],
-            };
-        };
+            return [m, m, Math.min(state.width, m + s), Math.min(state.height, m + s)];
+        }
 
         // ---------------------------------------------------------------- undo
         const history = [], future = [];
         let lastSnapshot = null;
-        const snap = () => JSON.stringify(state);
+        const snap = () => JSON.stringify({ state, disabledIds: [...disabledIds], showLabels });
         function commit() {
             const s = snap();
             if (s === lastSnapshot) return;
@@ -126,33 +164,42 @@
             lastSnapshot = s; future.length = 0;
             push();
         }
-        function undo() { if (!history.length) return; future.push(snap()); state = JSON.parse(history.pop()); lastSnapshot = snap(); renderAll(); push(); }
-        function redo() { if (!future.length) return; history.push(snap()); state = JSON.parse(future.pop()); lastSnapshot = snap(); renderAll(); push(); }
+        function restore(s) {
+            const d = JSON.parse(s);
+            state = d.state; disabledIds = new Set(d.disabledIds); showLabels = d.showLabels;
+            if (selected !== null && !byId(selected)) selected = null;
+            lastSnapshot = snap(); renderAll(); push();
+        }
+        function undo() { if (history.length) { const s = history.pop(); future.push(snap()); restore(s); } }
+        function redo() { if (future.length) { const s = future.pop(); history.push(snap()); restore(s); } }
 
-        // ---------------------------------------------------------------- output
+        // ---------------------------------------------------------------- output (the data channel)
         let pushTimer = null;
         function push() { clearTimeout(pushTimer); pushTimer = setTimeout(doPush, 150); }
         function doPush() {
+            // the Python side reads "studio.disabled" as INDICES into items, so indices are
+            // recomputed here from ids - the UI never stores them by position
             const out = {
                 width: state.width, height: state.height,
                 bbox_coord_space: "abs", bbox_format: "xyxy",
                 summary: cleanSummary(),
                 items: state.items.map(cleanItem),
-                studio: { disabled: state.studio.disabled.slice(), showLabels: state.studio.showLabels },
+                studio: { disabled: state.items.map((it, i) => on(it) ? -1 : i).filter(i => i >= 0),
+                          disabledIds: [...disabledIds], showLabels },
             };
             setStudioState(tab, out);
-            try { localStorage.setItem(LS_KEY, JSON.stringify(state)); } catch { }
-            updateStatus();
+            try { localStorage.setItem(LS_KEY, JSON.stringify(Object.assign({}, state, { studio: { disabledIds: [...disabledIds], showLabels } }))); } catch { }
+            updateStatus(); updateCounts();
         }
         function cleanSummary() {
-            const s = { caption: state.summary.caption };
+            const s = { caption: String(state.summary.caption || "") };
             const meta = splitList(state.summary.meta); if (meta.length) s.meta = meta;
             const pal = splitList(state.summary.palette); if (pal.length) s.palette = pal;
             if (state.summary.canvas && state.summary.canvas !== "single") s.canvas = state.summary.canvas;
             return s;
         }
         function cleanItem(it) {
-            const o = { label: it.label, caption: it.caption, bbox: it.bbox.map(v => Math.round(v)) };
+            const o = { label: it.label, caption: String(it.caption || ""), bbox: it.bbox.map(v => Math.round(v)) };
             if (it.label === "text" || it.text) o.text = it.text;
             const tags = splitList(it.tags); if (tags.length) o.tags = tags;
             const pal = splitList(it.palette); if (pal.length) o.palette = pal;
@@ -163,22 +210,29 @@
 
         // ---------------------------------------------------------------- status line
         function compiledDraft() {
-            const d = { width: state.width, height: state.height, bbox_coord_space: "abs", bbox_format: "xyxy", summary: cleanSummary(), items: state.items.filter((_, i) => !disabledSet().has(i)).map(cleanItem) };
+            const d = {
+                width: state.width, height: state.height, bbox_coord_space: "abs", bbox_format: "xyxy",
+                summary: cleanSummary(), items: state.items.filter(on).map(cleanItem),
+            };
             return compilePrompt(d);
         }
-        function updateStatus() {
+        function setStatus(msg, cls) {
             const el = q("#ms-status", host);
-            if (!el) return;
-            const n = state.items.length - state.studio.disabled.length;
-            if (!n) { el.textContent = "no enabled items - the normal prompt is used"; el.className = "ms-status warn"; return; }
+            if (el) { el.textContent = msg; el.className = "ms-status " + (cls || ""); }
+        }
+        function updateStatus() {
+            const n = state.items.filter(on).length;
+            if (!n) { setStatus("no active boxes - the normal prompt is used", "warn"); return; }
             try {
                 const out = compiledDraft();
-                el.textContent = `layout ok: ${n} item(s), ${state.width}x${state.height}, prompt ${out.length} chars`;
-                el.className = "ms-status ok";
+                setStatus(`layout ok: ${n} box(es), ${state.width}x${state.height}, prompt ${out.length} chars`, "ok");
             } catch (e) {
-                el.textContent = `layout invalid: ${e.message}`;
-                el.className = "ms-status bad";
+                setStatus(`layout invalid: ${e.message}`, "bad");
             }
+        }
+        function updateCounts() {
+            const el = q("#ms-count", host);
+            if (el) el.textContent = `${state.items.filter(on).length}/${state.items.length} active`;
         }
 
         // ---------------------------------------------------------------- DOM helpers
@@ -198,56 +252,79 @@
             return el;
         }
         const growables = new Set();
-        const growObs = new ResizeObserver(() => growables.forEach(autoGrow));
+        let growObs = null;
         function autoGrow(el) {
-            if (el?.tagName !== "TEXTAREA") return;
+            if (!el || el.tagName !== "TEXTAREA") return;
             el.style.height = "auto";
-            const cs = getComputedStyle(el);
-            el.style.height = `${el.scrollHeight + parseFloat(cs.borderTopWidth) + parseFloat(cs.borderBottomWidth)}px`;
+            const cs = (typeof getComputedStyle === "function") ? getComputedStyle(el) : null;
+            const bt = cs ? (parseFloat(cs.borderTopWidth) || 0) : 0;
+            const bb = cs ? (parseFloat(cs.borderBottomWidth) || 0) : 0;
+            el.style.height = `${(el.scrollHeight || 0) + bt + bb}px`;
         }
-        function addGrowable(el) { if (growables.has(el)) return; growables.add(el); growObs.observe(el); requestAnimationFrame(() => autoGrow(el)); }
-        function pruneGrowables() { for (const el of growables) { if (el.isConnected) continue; growObs.unobserve(el); growables.delete(el); } }
+        function addGrowable(el) {
+            if (growables.has(el)) return;
+            growables.add(el);
+            if (!growObs && typeof ResizeObserver === "function") growObs = new ResizeObserver(() => growables.forEach(autoGrow));
+            if (growObs) growObs.observe(el);
+            autoGrow(el);
+        }
+        function pruneGrowables() {
+            for (const el of growables) {
+                if (el.isConnected) continue;
+                if (growObs) growObs.unobserve(el);
+                growables.delete(el);
+            }
+        }
 
         // ---------------------------------------------------------------- layout
+        // The stage never measures itself: CSS aspect-ratio gives it the draft's proportions and
+        // boxes are placed in %. That is what makes it survive the collapsed accordion, where the
+        // container width is 0 at mount time.
         host.innerHTML = `
 <div class="ms">
-  <div class="ms-bar" id="ms-tb">
-    <button class="ms-b" data-act="add-object" title="add object box">+ object</button>
-    <button class="ms-b" data-act="add-character" title="add character box">+ character</button>
-    <button class="ms-b" data-act="add-text" title="add text box">+ text</button>
-    <span class="ms-sep"></span>
-    <button class="ms-b" data-act="undo" title="Undo (Ctrl+Z)">&#8630;</button>
-    <button class="ms-b" data-act="redo" title="Redo (Ctrl+Y)">&#8631;</button>
-    <span class="ms-sep"></span>
-    <button class="ms-b" data-act="settings" title="${esc("write the model card defaults into the normal controls")}">card settings</button>
-    <button class="ms-b" data-act="copy" title="copy the compiled prompt to the prompt box">use as prompt</button>
-    <button class="ms-b" data-act="loadprompt" title="rebuild boxes from a Layout prompt already in the prompt box">import prompt</button>
-    <button class="ms-b" data-act="save" title="download the editable draft">save</button>
-    <button class="ms-b" data-act="open" title="load a draft file">open</button>
-    <span class="ms-sep"></span>
-    <button class="ms-b" data-act="fit" title="fit canvas">fit</button>
-    <button class="ms-b" data-act="reset" title="reset zoom">1:1</button>
-    <span class="ms-status" id="ms-status"></span>
+  <div class="ms-bar">
+    <button class="ms-ic on" data-act="newtype" id="ms-nt" title="type of a new box - click to switch">▢ obj</button>
+    <button class="ms-ic" data-act="add" title="add a box in the middle">+ box</button>
+    <span class="ms-div"></span>
+    <button class="ms-ic" data-act="undo" title="Undo (Ctrl+Z)">&#8630;</button>
+    <button class="ms-ic" data-act="redo" title="Redo (Ctrl+Shift+Z / Ctrl+Y)">&#8631;</button>
+    <span class="ms-div"></span>
+    <button class="ms-txt" data-act="settings" title="write the model card sampling defaults into the normal controls">card settings</button>
+    <button class="ms-txt" data-act="copy" title="put the compiled layout prompt into the prompt box">use as prompt</button>
+    <button class="ms-txt" data-act="loadprompt" title="rebuild boxes from a layout prompt already in the prompt box">import prompt</button>
+    <button class="ms-txt" data-act="labels" title="show or hide the tags on boxes">labels</button>
+    <span class="ms-div"></span>
+    <button class="ms-txt" data-act="save" title="download the editable draft">save</button>
+    <button class="ms-txt" data-act="open" title="load a draft file">open</button>
+    <span class="ms-spacer"></span>
+    <span class="ms-count" id="ms-count"></span>
   </div>
   <div class="ms-main">
-    <div class="ms-stage-wrap" id="ms-stage-wrap">
-      <div class="ms-stage" id="ms-stage"></div>
+    <div class="ms-stage-col">
+      <div class="ms-row">
+        <button class="ms-txt" id="ms-res-btn">1024×1024</button>
+        <input type="number" id="ms-w" min="16" step="16" class="ms-num" title="width, written into the generation width">
+        <input type="number" id="ms-h" min="16" step="16" class="ms-num" title="height, written into the generation height">
+        <span class="ms-aspects" id="ms-aspects">${ASPECT_RATIOS.map(r => `<button class="ms-achip" data-ratio="${r}">${r}</button>`).join("")}</span>
+      </div>
+      <div class="ms-stage" id="ms-stage" tabindex="0">
+        <div class="ms-grid"></div>
+        <div class="ms-world" id="ms-world"></div>
+      </div>
+      <div class="ms-hint">Drag on canvas — draw a box · click — select · double-click — edit text · handles — resize · Delete — remove · W/H also write into the generation size</div>
+      <div class="ms-status" id="ms-status"></div>
     </div>
     <div class="ms-side">
-      <div class="ms-sec">
-        <div class="ms-h">Canvas</div>
-        <div class="ms-row"><label>W</label><input type="number" id="ms-w" min="16" step="16"><label>H</label><input type="number" id="ms-h" min="16" step="16"></div>
-        <div class="ms-row"><label>MP</label><input type="number" id="ms-mp" min="0.1" step="0.1" value="1"><label>AR</label><select id="ms-ar">${ASPECT_RATIOS.map(r => `<option>${r}</option>`).join("")}</select><button class="ms-b" data-act="setres">set</button></div>
-        <label class="ms-f">summary caption<textarea id="ms-sum-cap" rows="2" placeholder="whole-image description"></textarea></label>
-        <div class="ms-row2">
-          <label class="ms-f">meta (comma separated)<input type="text" id="ms-sum-meta"></label>
-          <label class="ms-f">palette<input type="text" id="ms-sum-pal" placeholder="#RRGGBB, ..."></label>
-        </div>
+      <div class="ms-card">
+        <div class="ms-cardhead">Summary</div>
+        <label class="ms-f">caption<textarea id="ms-sum-cap" rows="2" placeholder="whole-image description"></textarea></label>
+        <label class="ms-f">meta<textarea id="ms-sum-meta" rows="1" placeholder="style / medium, comma separated"></textarea></label>
+        <label class="ms-f">palette<input type="text" id="ms-sum-pal" placeholder="#RRGGBB, ..."></label>
         <div class="ms-row">${CANVAS_TYPES.map(t => `<label class="ms-r"><input type="radio" name="ms-canvas-${tab}" value="${t}"> ${t}</label>`).join("")}</div>
       </div>
-      <div class="ms-sec ms-list-sec">
-        <div class="ms-h">Items</div>
-        <div id="ms-list"></div>
+      <div class="ms-card ms-list-card">
+        <div class="ms-cardhead">Boxes <span class="ms-count" id="ms-list-count"></span></div>
+        <div id="ms-list" class="ms-list"></div>
       </div>
     </div>
   </div>
@@ -255,88 +332,127 @@
 </div>`;
 
         const stage = q("#ms-stage", host);
-        const stageWrap = q("#ms-stage-wrap", host);
+        const world = q("#ms-world", host);
 
-        // ---------------------------------------------------------------- view
-        const view = { scale: 1, panX: 0, panY: 0 };
-        function applyView() {
-            stage.style.transform = `translate(${view.panX}px, ${view.panY}px) scale(${view.scale})`;
+        // ---------------------------------------------------------------- resolution
+        const wIn = q("#ms-w", host), hIn = q("#ms-h", host), resBtn = q("#ms-res-btn", host);
+        function syncRes() {
+            // CSS drives the stage proportions - no measuring, no fit step
+            stage.style.aspectRatio = `${state.width} / ${state.height}`;
+            resBtn.textContent = `${state.width}×${state.height}`;
+            if (document.activeElement !== wIn) wIn.value = state.width;
+            if (document.activeElement !== hIn) hIn.value = state.height;
+            markAspectChip();
+            updateStatus();
         }
-        function clampAxis(pan, outer, inner) { const d = (outer - inner) / 2; return d >= 0 ? clamp(pan, -d, d) : clamp(pan, d, -d); }
-        function clampPan() {
-            const c = stageWrap.getBoundingClientRect(), r = stage.getBoundingClientRect();
-            view.panX = clampAxis(view.panX, c.width, r.width);
-            view.panY = clampAxis(view.panY, c.height, r.height);
+        function markAspectChip() {
+            const want = (state.width / state.height).toFixed(3);
+            for (const b of qAll("#ms-aspects .ms-achip", host))
+                b.classList.toggle("on", (parseFloat(b.dataset.ratio) || 0).toFixed(3) === want);
         }
-        function zoomAt(cx, cy, f) {
-            const next = clamp(view.scale * f, MIN_ZOOM, MAX_ZOOM);
-            if (next === view.scale) return;
-            const r = stage.getBoundingClientRect();
-            const ratio = next / view.scale;
-            view.panX += (cx - (r.left + r.width / 2)) * (1 - ratio);
-            view.panY += (cy - (r.top + r.height / 2)) * (1 - ratio);
-            view.scale = next; clampPan(); applyView();
-        }
-        function fitStage() {
-            const inset = 24;
-            const cw = Math.max(1, stageWrap.clientWidth - inset), ch = Math.max(1, stageWrap.clientHeight - inset);
-            const ratio = state.width / state.height;
-            let w = cw, hh = cw / ratio;
-            if (hh > ch) { hh = ch; w = ch * ratio; }
-            stage.style.width = w + "px"; stage.style.height = hh + "px";
-            view.scale = 1; view.panX = 0; view.panY = 0; applyView();
-            renderBoxes();
-        }
-        stage.addEventListener("wheel", (e) => { e.preventDefault(); zoomAt(e.clientX, e.clientY, e.deltaY < 0 ? 1.2 : 1 / 1.2); }, { passive: false });
-        stage.addEventListener("pointerdown", (e) => {
-            if (e.button !== 1 && !(e.button === 0 && e.target === stage)) return;
-            e.preventDefault();
-            const sx = e.clientX, sy = e.clientY, px = view.panX, py = view.panY;
-            const mv = (ev) => { view.panX = px + ev.clientX - sx; view.panY = py + ev.clientY - sy; clampPan(); applyView(); };
-            const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); };
-            window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
-        });
-
-        // ---------------------------------------------------------------- boxes
-        const boxRefs = new Map();
-        function boxPos(it) {
-            const ref = boxRefs.get(it._id); if (!ref) return;
-            const [x1, y1, x2, y2] = it.bbox;
-            ref.el.style.left = (x1 / state.width) * 100 + "%";
-            ref.el.style.top = (y1 / state.height) * 100 + "%";
-            ref.el.style.width = ((x2 - x1) / state.width) * 100 + "%";
-            ref.el.style.height = ((y2 - y1) / state.height) * 100 + "%";
-        }
-        function createBox(it, idx) {
-            const off = disabledSet().has(idx);
-            const el = h("div", { class: "ms-box ms-" + it.label + (off ? " ms-off" : "") });
-            el.appendChild(h("div", { class: "ms-tag" }, [`${idx + 1} ${it.label}`]));
-            const cap = h("textarea", { class: "ms-box-cap", rows: "1", value: it.caption, readonly: "" });
-            cap.addEventListener("dblclick", () => { cap.readOnly = false; cap.focus(); });
-            cap.addEventListener("blur", () => { cap.readOnly = true; });
-            cap.addEventListener("input", () => { it.caption = cap.value; autoGrow(cap); syncRow(it, "caption"); });
-            el.appendChild(cap);
-            if (it.label === "text") {
-                const tx = h("textarea", { class: "ms-box-text", rows: "1", value: it.text, readonly: "" });
-                tx.addEventListener("dblclick", () => { tx.readOnly = false; tx.focus(); });
-                tx.addEventListener("blur", () => { tx.readOnly = true; });
-                tx.addEventListener("input", () => { it.text = tx.value; autoGrow(tx); syncRow(it, "text"); });
-                el.appendChild(tx);
+        function applyRes(w, hh) {
+            state.width = round16(parseInt(w, 10) || 1024);
+            state.height = round16(parseInt(hh, 10) || 1024);
+            // keep existing coordinates inside the new frame
+            for (const it of state.items) {
+                it.bbox = [clamp(it.bbox[0], 0, state.width - 16), clamp(it.bbox[1], 0, state.height - 16),
+                           clamp(it.bbox[2], 16, state.width), clamp(it.bbox[3], 16, state.height)];
             }
-            const hd = h("div", { class: "ms-handle" });
-            hd.addEventListener("pointerdown", (ev) => { if (ev.button === 0) startResize(it, ev); });
-            el.appendChild(hd);
-            el.addEventListener("pointerdown", (ev) => {
-                if (ev.button !== 0 || ev.target === hd) return;
-                if (ev.target.tagName === "TEXTAREA" && !ev.target.readOnly) return;
-                ev.preventDefault(); startDrag(it, ev);
+            // the canvas resolution IS the generation size - write it into the tab sliders.
+            // Their own change-listener compares values first, so this cannot loop.
+            setGenSize(tab, state.width, state.height);
+            syncRes(); commit(); renderBoxes();
+        }
+        wIn.addEventListener("change", () => applyRes(wIn.value, hIn.value));
+        hIn.addEventListener("change", () => applyRes(wIn.value, hIn.value));
+        host.addEventListener("click", (ev) => {
+            const chip = ev.target.closest ? ev.target.closest(".ms-achip") : null;
+            if (!chip) return;
+            const [a, b] = String(chip.dataset.ratio).split(":").map(Number);
+            if (!(a > 0 && b > 0)) return;
+            const area = state.width * state.height;         // keep the current pixel budget
+            const w = round16(Math.sqrt(area * (a / b)));
+            applyRes(w, round16(w * b / a));
+        });
+        // generation size -> canvas follows it (and the studio never fights the user's typing)
+        for (const id of (tab === "i2i" ? ["#img2img_width", "#img2img_height"] : ["#txt2img_width", "#txt2img_height"])) {
+            const el = q(id + " input") || q(id);
+            if (!el) continue;
+            el.addEventListener("change", () => {
+                const g = genSize(tab);
+                if (g.w !== state.width || g.h !== state.height) applyRes(g.w, g.h);
             });
-            boxRefs.set(it._id, { el, cap, tx });
-            addGrowable(cap); if (it.label === "text") addGrowable(tx);
-            boxPos(it);
+        }
+
+        // ---------------------------------------------------------------- canvas: boxes
+        const boxRefs = new Map();
+        function styleOf(it) {
+            const c = LABEL_COLOR[it.label] || LABEL_COLOR.object;
+            return `--c:${c};--fill:${hexRgba(c, .16)};`;
+        }
+        function place(el, it) {
+            const [x1, y1, x2, y2] = it.bbox;
+            el.style.cssText = styleOf(it) +
+                `left:${(x1 / state.width) * 100}%;top:${(y1 / state.height) * 100}%;` +
+                `width:${((x2 - x1) / state.width) * 100}%;height:${((y2 - y1) / state.height) * 100}%;`;
+        }
+        function createBox(it) {
+            const el = h("div", { class: "ms-box" + (it.id === selected ? " sel" : "") + (on(it) ? "" : " muted"), dataset: { box: String(it.id) } });
+            place(el, it);
+            if (showLabels) {
+                const snippet = it.label === "text" ? (it.text || "text") : (it.caption || it.label);
+                const idx = state.items.indexOf(it) + 1;
+                el.appendChild(h("span", { class: "ms-tag", style: `background:${hexRgba(LABEL_COLOR[it.label], .88)}` },
+                    [h("b", { class: "tagn" }, [String(idx)]), h("span", { class: "tagt" }, [" " + String(snippet).slice(0, 40)])]));
+            }
+            if (it.id === selected) {
+                for (const dir of ["nw", "n", "ne", "e", "se", "s", "sw", "w"]) {
+                    const hd = h("i", { class: "ms-h h-" + dir, dataset: { handle: dir } });
+                    hd.addEventListener("pointerdown", (ev) => { if (ev.button === 0) startResize(it, dir, ev); });
+                    el.appendChild(hd);
+                }
+            }
+            boxRefs.set(it.id, el);
             return el;
         }
-        function startDrag(it, e) {
+        function renderBoxes() {
+            world.textContent = ""; boxRefs.clear();
+            state.items.forEach(it => world.appendChild(createBox(it)));
+        }
+        function syncBox(it) { const el = boxRefs.get(it.id); if (el) place(el, it); }
+
+        // draft a new box by dragging on the empty canvas
+        function startDraft(e) {
+            const rect = stage.getBoundingClientRect();
+            if (!rect.width || !rect.height) return;
+            const kx = state.width / rect.width, ky = state.height / rect.height;
+            const ax = e.clientX - rect.left, ay = e.clientY - rect.top;
+            const draft = h("div", { class: "ms-draft" });
+            world.appendChild(draft);
+            const toPx = (cx, cy) => {
+                const x1 = clamp(Math.round((ax) * kx), 0, state.width);
+                const y1 = clamp(Math.round((ay) * ky), 0, state.height);
+                const x2 = clamp(Math.round((cx - rect.left) * kx), 0, state.width);
+                const y2 = clamp(Math.round((cy - rect.top) * ky), 0, state.height);
+                return [Math.min(x1, x2), Math.min(y1, y2), Math.max(x1, x2), Math.max(y1, y2)];
+            };
+            const mv = (ev) => {
+                const [x1, y1, x2, y2] = toPx(ev.clientX, ev.clientY);
+                draft.style.cssText = `left:${(x1 / state.width) * 100}%;top:${(y1 / state.height) * 100}%;` +
+                    `width:${((x2 - x1) / state.width) * 100}%;height:${((y2 - y1) / state.height) * 100}%;`;
+            };
+            const up = (ev) => {
+                window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up);
+                draft.remove();
+                const [x1, y1, x2, y2] = toPx(ev.clientX, ev.clientY);
+                if (x2 - x1 < 16 || y2 - y1 < 16) return;   // a click, not a box
+                const it = newItem(newType, [x1, y1, x2, y2]);
+                state.items.push(it); selected = it.id; commit(); renderAll();
+            };
+            mv(e);
+            window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
+        }
+        function startMove(it, e) {
             const rect = stage.getBoundingClientRect();
             const kx = state.width / rect.width, ky = state.height / rect.height;
             const sx = e.clientX, sy = e.clientY;
@@ -345,94 +461,148 @@
                 const nx1 = clamp(Math.round(x1 + (ev.clientX - sx) * kx), 0, state.width - w);
                 const ny1 = clamp(Math.round(y1 + (ev.clientY - sy) * ky), 0, state.height - hh);
                 it.bbox = [nx1, ny1, nx1 + w, ny1 + hh];
-                boxPos(it); syncNums(it);
+                syncBox(it); syncNums(it);
             };
             const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); commit(); };
             window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
         }
-        function startResize(it, e) {
+        function startResize(it, dir, e) {
             e.stopPropagation();
             const rect = stage.getBoundingClientRect();
             const kx = state.width / rect.width, ky = state.height / rect.height;
             const sx = e.clientX, sy = e.clientY;
             const [x1, y1, x2, y2] = it.bbox;
             const mv = (ev) => {
-                const nx2 = clamp(Math.round(x2 + (ev.clientX - sx) * kx), x1 + 16, state.width);
-                const ny2 = clamp(Math.round(y2 + (ev.clientY - sy) * ky), y1 + 16, state.height);
-                it.bbox = [x1, y1, nx2, ny2]; boxPos(it); syncNums(it);
+                const dx = Math.round((ev.clientX - sx) * kx), dy = Math.round((ev.clientY - sy) * ky);
+                let nx1 = x1, ny1 = y1, nx2 = x2, ny2 = y2;
+                if (dir.includes("w")) nx1 = x1 + dx;
+                if (dir.includes("e")) nx2 = x2 + dx;
+                if (dir.includes("n")) ny1 = y1 + dy;
+                if (dir.includes("s")) ny2 = y2 + dy;
+                nx1 = clamp(nx1, 0, state.width - 16); nx2 = clamp(nx2, 16, state.width);
+                ny1 = clamp(ny1, 0, state.height - 16); ny2 = clamp(ny2, 16, state.height);
+                if (nx2 - nx1 < 16 || ny2 - ny1 < 16) return;
+                it.bbox = [Math.min(nx1, nx2), Math.min(ny1, ny2), Math.max(nx1, nx2), Math.max(ny1, ny2)];
+                syncBox(it); syncNums(it);
             };
             const up = () => { window.removeEventListener("pointermove", mv); window.removeEventListener("pointerup", up); commit(); };
             window.addEventListener("pointermove", mv); window.addEventListener("pointerup", up);
         }
-        function renderBoxes() {
-            stage.textContent = ""; boxRefs.clear(); pruneGrowables();
-            state.items.forEach((it, i) => stage.appendChild(createBox(it, i)));
+        stage.addEventListener("pointerdown", (e) => {
+            if (e.button !== 0) return;
+            const boxEl = e.target.closest ? e.target.closest(".ms-box") : null;
+            if (boxEl) {
+                const id = Number(boxEl.dataset.box);
+                const it = byId(id); if (!it) return;
+                if (id !== selected) { selected = id; renderAll(); }
+                if (e.target.tagName === "TEXTAREA" && !e.target.readOnly) return;
+                e.preventDefault();
+                startMove(it, e);
+                return;
+            }
+            if (selected !== null) { selected = null; renderAll(); }
+            e.preventDefault();
+            startDraft(e);
+        });
+        stage.addEventListener("dblclick", (e) => {
+            const boxEl = e.target.closest ? e.target.closest(".ms-box") : null;
+            if (!boxEl) return;
+            const it = byId(Number(boxEl.dataset.box)); if (!it) return;
+            selected = it.id; renderAll(); openEditor(it);
+        });
+
+        // inline editor on the canvas (same idea as ideogram4: it sits inside the box)
+        let editor = null;
+        function closeEditor() { if (editor) { editor.remove(); editor = null; } }
+        function openEditor(it) {
+            closeEditor();
+            const ta = h("textarea", { class: "ms-inline", rows: "3", value: it.label === "text" ? it.text : it.caption, placeholder: it.label === "text" ? "the exact visible characters" : "what it looks like" });
+            world.appendChild(ta); editor = ta;
+            place(ta, it);
+            ta.focus();
+            const commitBoth = () => {
+                if (it.label === "text") it.text = ta.value; else it.caption = ta.value;
+                closeEditor(); commit(); renderAll();
+            };
+            ta.addEventListener("blur", commitBoth);
+            ta.addEventListener("keydown", (ev) => {
+                if (ev.key === "Enter" && !ev.shiftKey) { ev.preventDefault(); ta.blur(); }
+                if (ev.key === "Escape") { ev.preventDefault(); closeEditor(); }
+                ev.stopPropagation();
+            });
         }
 
         // ---------------------------------------------------------------- item list
         const listRefs = new Map();
-        function syncRow(it, field) {
-            const ref = listRefs.get(it._id); if (!ref) return;
-            if (field === "caption" && ref.cap && document.activeElement !== ref.cap) { ref.cap.value = it.caption; autoGrow(ref.cap); }
-            if (field === "text" && ref.tx && document.activeElement !== ref.tx) { ref.tx.value = it.text; }
-        }
         function syncNums(it) {
-            const ref = listRefs.get(it._id); if (!ref) return;
+            const ref = listRefs.get(it.id); if (!ref) return;
             ref.nums.forEach((inp, i) => { if (document.activeElement !== inp) inp.value = it.bbox[i]; });
         }
         function createRow(it, idx) {
-            const off = disabledSet().has(idx);
-            const row = h("div", { class: "ms-item" + (off ? " ms-off" : "") });
+            const row = h("div", { class: "ms-li" + (it.id === selected ? " sel" : "") + (on(it) ? "" : " muted"), dataset: { row: String(it.id) } });
 
-            const top = h("div", { class: "ms-item-top" });
+            const top = h("div", { class: "ms-li-top" });
+            top.appendChild(h("span", { class: "ms-idx", style: `background:${LABEL_COLOR[it.label]}` }, [String(idx + 1)]));
             LABELS.forEach((lab) => {
-                const id = `ms-${it._id}-${lab}`;
-                const r = h("input", { type: "radio", name: `ms-lab-${it._id}`, value: lab, id, checked: it.label === lab });
-                r.addEventListener("change", () => { if (r.checked) { it.label = lab; commit(); renderAll(); } });
-                top.appendChild(h("label", { class: "ms-r", for: id }, [r, " " + lab]));
+                const radio = h("input", { type: "radio", name: `ms-lab-${it.id}`, value: lab, checked: it.label === lab });
+                radio.addEventListener("change", () => {
+                    if (!radio.checked) return;
+                    it.label = lab; commit(); renderAll();
+                });
+                top.appendChild(h("label", { class: "ms-type", title: "type: " + lab }, [radio, lab[0].toUpperCase()]));
             });
-            const en = h("input", { type: "checkbox", checked: !off, title: "include this item" });
+            const en = h("input", { type: "checkbox", checked: on(it), title: "include this box" });
             en.addEventListener("change", () => {
-                if (en.checked) state.studio.disabled = state.studio.disabled.filter(i => i !== idx);
-                else if (!state.studio.disabled.includes(idx)) state.studio.disabled.push(idx);
+                if (en.checked) disabledIds.delete(it.id); else disabledIds.add(it.id);
                 commit(); renderAll();
             });
-            top.appendChild(h("label", { class: "ms-r", title: "include" }, [en, " on"]));
-            const dup = h("button", { class: "ms-b", title: "duplicate" }, ["dup"]);
-            dup.addEventListener("click", () => {
-                const c = JSON.parse(JSON.stringify(it)); c._id = nid();
+            top.appendChild(en);
+            const dup = h("button", { class: "ms-tiny", title: "duplicate" }, ["dup"]);
+            dup.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                const c = JSON.parse(JSON.stringify(it)); c.id = nid();
                 c.bbox = c.bbox.map((v, i) => i % 2 === 0 ? Math.min(state.width, v + 32) : Math.min(state.height, v + 32));
-                state.items.push(c); commit(); renderAll();
+                state.items.push(c); selected = c.id; commit(); renderAll();
             });
             top.appendChild(dup);
-            const del = h("button", { class: "ms-b bad", title: "remove" }, ["x"]);
-            del.addEventListener("click", () => { state.items.splice(idx, 1); state.studio.disabled = []; commit(); renderAll(); });
+            const del = h("button", { class: "ms-tiny bad", title: "remove" }, ["x"]);
+            del.addEventListener("click", (ev) => {
+                ev.stopPropagation();
+                state.items = state.items.filter(x => x.id !== it.id);
+                disabledIds.delete(it.id);
+                if (selected === it.id) selected = null;
+                commit(); renderAll();
+            });
             top.appendChild(del);
             row.appendChild(top);
 
-            const cap = h("textarea", { class: "ms-item-cap", rows: "1", placeholder: "what it looks like", value: it.caption });
-            cap.addEventListener("input", () => { it.caption = cap.value; autoGrow(cap); const r = boxRefs.get(it._id); if (r && document.activeElement !== r.cap) r.cap.value = it.caption; });
-            row.appendChild(cap); addGrowable(cap);
-
-            let tx = null;
-            if (it.label === "text") {
-                tx = h("textarea", { class: "ms-item-text", rows: "1", placeholder: "the exact visible characters", value: it.text });
-                tx.addEventListener("input", () => { it.text = tx.value; const r = boxRefs.get(it._id); if (r && document.activeElement !== r.tx) r.tx.value = it.text; });
-                row.appendChild(tx); addGrowable(tx);
-            }
+            const snip = h("div", { class: "ms-snip" }, [it.label === "text" ? (it.text || "(no text)") : (it.caption || "(no description)")]);
+            row.appendChild(snip);
 
             const nums = h("div", { class: "ms-nums" });
             const ph = ["x1", "y1", "x2", "y2"];
-            const nums2 = it.bbox.map((v, i) => {
-                const inp = h("input", { type: "number", placeholder: ph[i], value: v });
+            const inputs = it.bbox.map((v, i) => {
+                const inp = h("input", { type: "number", placeholder: ph[i], value: v, title: ph[i] });
                 inp.addEventListener("input", () => {
                     const val = parseFloat(inp.value);
-                    if (Number.isFinite(val)) { it.bbox[i] = Math.round(val); boxPos(it); }
+                    if (Number.isFinite(val)) { it.bbox[i] = Math.round(val); syncBox(it); }
                 });
                 inp.addEventListener("change", () => commit());
                 nums.appendChild(inp); return inp;
             });
             row.appendChild(nums);
+
+            const cap = h("textarea", { class: "ms-li-f", rows: "1", placeholder: "what it looks like", value: it.caption });
+            cap.addEventListener("input", () => { it.caption = cap.value; autoGrow(cap); const b = boxRefs.get(it.id); if (b) renderBoxTag(b, it); syncSnip(row, it); });
+            cap.addEventListener("change", () => commit());
+            row.appendChild(cap); addGrowable(cap);
+
+            if (it.label === "text") {
+                const tx = h("textarea", { class: "ms-li-f ms-li-text", rows: "1", placeholder: "the exact visible characters", value: it.text });
+                tx.addEventListener("input", () => { it.text = tx.value; autoGrow(tx); syncSnip(row, it); });
+                tx.addEventListener("change", () => commit());
+                row.appendChild(tx); addGrowable(tx);
+            }
 
             const tags = h("input", { type: "text", placeholder: "tags (comma separated)", value: Array.isArray(it.tags) ? it.tags.join(", ") : (it.tags || "") });
             tags.addEventListener("input", () => { it.tags = tags.value; });
@@ -444,68 +614,79 @@
             pal.addEventListener("change", () => commit());
             row.appendChild(pal);
 
-            listRefs.set(it._id, { row, cap, tx, nums: nums2 });
+            // one click on the row selects the box on the canvas (and scrolls it into view)
+            row.addEventListener("click", (ev) => {
+                if (ev.target.closest("input,textarea,button")) return;
+                selected = it.id; renderAll();
+            });
+
+            listRefs.set(it.id, { row, snip, nums: inputs });
             return row;
+        }
+        function syncSnip(row, it) {
+            const el = q(".ms-snip", row);
+            if (el) el.textContent = it.label === "text" ? (it.text || "(no text)") : (it.caption || "(no description)");
+        }
+        function renderBoxTag(boxEl, it) {
+            const tag = q(".ms-tag", boxEl); if (!tag) return;
+            const snippet = it.label === "text" ? (it.text || "text") : (it.caption || it.label);
+            const t = q(".tagt", tag);
+            if (t) t.textContent = " " + String(snippet).slice(0, 40);
         }
         function renderList() {
             const list = q("#ms-list", host);
-            list.textContent = ""; listRefs.clear();
-            state.items.forEach((it, i) => list.appendChild(createRow(it, i)));
+            list.textContent = ""; listRefs.clear(); pruneGrowables();
+            if (!state.items.length) {
+                list.appendChild(h("div", { class: "ms-empty" }, ["No boxes yet — drag on the canvas, or + box."]));
+            } else {
+                state.items.forEach((it, i) => list.appendChild(createRow(it, i)));
+            }
+            const c = q("#ms-list-count", host);
+            if (c) c.textContent = String(state.items.length);
         }
+        function renderAll() { closeEditor(); renderBoxes(); renderList(); }
 
         // ---------------------------------------------------------------- summary fields
         const sumCap = q("#ms-sum-cap", host), sumMeta = q("#ms-sum-meta", host), sumPal = q("#ms-sum-pal", host);
-        sumCap.value = state.summary.caption || "";
-        sumMeta.value = Array.isArray(state.summary.meta) ? state.summary.meta.join(", ") : (state.summary.meta || "");
-        sumPal.value = Array.isArray(state.summary.palette) ? state.summary.palette.join(", ") : (state.summary.palette || "");
-        addGrowable(sumCap);
+        function fillSummaryFields() {
+            sumCap.value = state.summary.caption || "";
+            sumMeta.value = Array.isArray(state.summary.meta) ? state.summary.meta.join(", ") : (state.summary.meta || "");
+            sumPal.value = Array.isArray(state.summary.palette) ? state.summary.palette.join(", ") : (state.summary.palette || "");
+        }
+        fillSummaryFields();
+        addGrowable(sumCap); addGrowable(sumMeta);
         sumCap.addEventListener("input", () => { state.summary.caption = sumCap.value; push(); });
         sumMeta.addEventListener("input", () => { state.summary.meta = sumMeta.value; push(); });
         sumPal.addEventListener("input", () => { state.summary.palette = sumPal.value; push(); });
+        function fillCanvasType() {
+            qAll(`input[name="ms-canvas-${tab}"]`, host).forEach(r => { r.checked = r.value === (state.summary.canvas || "single"); });
+        }
+        fillCanvasType();
         qAll(`input[name="ms-canvas-${tab}"]`, host).forEach(r => {
-            r.checked = r.value === (state.summary.canvas || "single");
             r.addEventListener("change", () => { if (r.checked) { state.summary.canvas = r.value; commit(); } });
         });
 
-        // ---------------------------------------------------------------- resolution
-        const wIn = q("#ms-w", host), hIn = q("#ms-h", host), mpIn = q("#ms-mp", host), arSel = q("#ms-ar", host);
-        function syncRes() { wIn.value = state.width; hIn.value = state.height; mpIn.value = ((state.width * state.height) / (1024 * 1024)).toFixed(2); fitStage(); }
-        syncRes();
-        function applyRes() {
-            state.width = round16(parseInt(wIn.value) || 1024);
-            state.height = round16(parseInt(hIn.value) || 1024);
-            for (const it of state.items) it.bbox = [clamp(it.bbox[0], 0, state.width), clamp(it.bbox[1], 0, state.height), clamp(it.bbox[2], 0, state.width), clamp(it.bbox[3], 0, state.height)];
-            syncRes(); commit();
-        }
-        wIn.addEventListener("change", applyRes); hIn.addEventListener("change", applyRes);
-        mpIn.addEventListener("change", () => {
-            const mp = parseFloat(mpIn.value) || 1;
-            const ratio = state.width / state.height;
-            const w = round16(Math.sqrt(mp * 1024 * 1024 * ratio));
-            apply2(w, round16(w / ratio));
-        });
-        function apply2(w, hh) { state.width = w; state.height = hh; syncRes(); commit(); }
-        for (const id of (tab === "i2i" ? ["#img2img_width", "#img2img_height"] : ["#txt2img_width", "#txt2img_height"])) {
-            const el = q(id + " input") || q(id);
-            if (!el) continue;
-            el.addEventListener("change", () => {
-                const g = genSize(tab);
-                if (g.w !== state.width || g.h !== state.height) { state.width = g.w; state.height = g.h; syncRes(); push(); }
-            });
-        }
-
         // ---------------------------------------------------------------- toolbar
         function promptArea() { return q(`#${tab === "i2i" ? "img2img" : "txt2img"}_prompt textarea`); }
+        const TYPE_LABEL = { object: "▢ obj", character: "◉ char", text: "T text" };
+        function paintNewType() {
+            const btn = q("#ms-nt", host);
+            btn.textContent = TYPE_LABEL[newType];
+            btn.title = "type of a new box - click to switch (a dragged box or + box uses it)";
+        }
         host.addEventListener("click", (ev) => {
-            const act = ev.target.dataset.act;
-            if (!act) return;
-            if (act === "add-object") { state.items.push(newItem("object")); commit(); renderAll(); }
-            else if (act === "add-character") { state.items.push(newItem("character")); commit(); renderAll(); }
-            else if (act === "add-text") { state.items.push(newItem("text")); commit(); renderAll(); }
+            const btn = ev.target.closest ? ev.target.closest("[data-act]") : null;
+            if (!btn) return;
+            const act = btn.dataset.act;
+            if (act === "newtype") {
+                const i = LABELS.indexOf(newType);
+                newType = LABELS[(i + 1) % LABELS.length];
+                paintNewType();
+            }
+            else if (act === "add") { const it = newItem(newType); state.items.push(it); selected = it.id; commit(); renderAll(); }
             else if (act === "undo") undo();
             else if (act === "redo") redo();
-            else if (act === "fit") fitStage();
-            else if (act === "reset") { view.scale = 1; view.panX = view.panY = 0; applyView(); }
+            else if (act === "labels") { showLabels = !showLabels; commit(); renderAll(); }
             else if (act === "copy") {
                 try {
                     const ta = promptArea();
@@ -514,33 +695,26 @@
                     const setter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value")?.set;
                     if (setter) setter.call(ta, out); else ta.value = out;
                     ta.dispatchEvent(new Event("input", { bubbles: true }));
-                    setStatus("compiled layout written into the prompt box");
-                } catch (e) { setStatus(`cannot compile: ${e.message}`, true); }
+                    setStatus("compiled layout written into the prompt box", "ok");
+                } catch (e) { setStatus(`cannot compile: ${e.message}`, "bad"); }
             }
             else if (act === "loadprompt") {
                 const ta = promptArea();
                 const txt = ta?.value?.trim();
-                if (!txt) { setStatus("prompt box is empty - nothing to import", true); return; }
+                if (!txt) { setStatus("prompt box is empty - nothing to import", "warn"); return; }
                 try {
                     const draft = decompilePrompt(txt, state.width, state.height);
                     loadDraft(draft);
-                    setStatus("imported from the prompt box");
-                } catch (e) { setStatus(`cannot import: ${e.message}`, true); }
+                    setStatus("imported from the prompt box", "ok");
+                } catch (e) { setStatus(`cannot import: ${e.message}`, "bad"); }
             }
             else if (act === "save") {
-                const blob = new Blob([JSON.stringify({ ...state }, null, 2)], { type: "application/json" });
+                const blob = new Blob([JSON.stringify(Object.assign({}, state, { studio: { disabledIds: [...disabledIds], showLabels } }), null, 2)], { type: "application/json" });
                 const url = URL.createObjectURL(blob);
                 const a = h("a", { href: url, download: "moss-layout.json" });
                 document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
             }
             else if (act === "open") { q("#ms-file", host).click(); }
-            else if (act === "setres") {
-                const [a, b] = String(arSel.value).split(":").map(Number);
-                const mp = parseFloat(mpIn.value) || 1;
-                if (!(a > 0 && b > 0)) return;
-                const w = round16(Math.sqrt(mp * 1024 * 1024 * (a / b)));
-                apply2(w, round16(w * b / a));
-            }
             else if (act === "settings") {
                 // model card defaults go into the NORMAL controls; the user stays free to change them
                 const missing = [];
@@ -551,55 +725,90 @@
                     if (!ok1) missing.push("sampling");
                     setTabDropdown(tab, "scheduler", "Simple", (ok2) => {
                         if (!ok2) missing.push("scheduler");
-                        setStatus(missing.length ? `card settings partly set, NOT found in UI: ${missing.join(", ")}`
-                            : "card settings written: Euler / Simple / 50 / CFG 3 / Shift 5. Negative-branch layer skipping is not implemented here.", !missing.length);
+                        setStatus(missing.length ? `card settings partly set, NOT found in the UI: ${missing.join(", ")}`
+                            : "card settings written: Euler / Simple / 50 / CFG 3 / Shift 5 (model card values). Negative-branch layer skipping is not implemented in this codebase.", !missing.length);
                     });
                 });
             }
         });
-        function setStatus(msg, bad) {
-            const el = q("#ms-status", host);
-            if (el) { el.textContent = msg; el.className = "ms-status " + (bad ? "bad" : "ok"); }
-        }
+
         q("#ms-file", host).addEventListener("change", (ev) => {
             const f = ev.target.files?.[0]; if (!f) return;
             const r = new FileReader();
             r.addEventListener("load", () => {
-                try { loadDraft(decompilePrompt(r.result, NaN, NaN)); setStatus("draft loaded"); }
-                catch (e) { setStatus(`cannot load file: ${e.message}`, true); }
+                try {
+                    const obj = JSON.parse(r.result);
+                    // save writes a draft (+ studio state); the port also accepts a compiled
+                    // layout prompt, so either file type loads
+                    loadDraft(decompilePrompt(obj, state.width, state.height), obj.studio);
+                    setStatus("draft loaded", "ok");
+                } catch (e) { setStatus(`cannot load file: ${e.message}`, "bad"); }
             });
             r.readAsText(f);
         });
 
-        function loadDraft(d) {
-            state.width = d.width; state.height = d.height;
+        function loadDraft(d, studio) {
+            if (studio) {
+                showLabels = studio.showLabels !== false;
+                disabledIds = new Set(Array.isArray(studio.disabledIds) ? studio.disabledIds : []);
+            }
+            state.width = d.width || state.width; state.height = d.height || state.height;
             state.summary = { caption: d.summary.caption, meta: (d.summary.meta || []).join(", "), palette: (d.summary.palette || []).join(", "), canvas: d.summary.canvas || "single" };
-            state.items = d.items.map(it => ({
-                _id: nid(), label: it.label, caption: it.caption, text: it.text || "",
-                bbox: it.bbox.slice(), tags: (it.tags || []).join(", "), palette: (it.palette || []).join(", "),
+            state.items = (d.items || []).map(it => ({
+                id: nid(), label: LABELS.includes(it.label) ? it.label : "object",
+                caption: it.caption || "", text: it.text || "",
+                bbox: (it.bbox || [0, 0, 64, 64]).slice(0, 4),
+                tags: (it.tags || []).join(", "), palette: (it.palette || []).join(", "),
             }));
-            state.studio.disabled = [];
-            sumCap.value = state.summary.caption; sumMeta.value = state.summary.meta; sumPal.value = state.summary.palette;
-            qAll(`input[name="ms-canvas-${tab}"]`, host).forEach(r => { r.checked = r.value === state.summary.canvas; });
-            syncRes(); commit(); renderAll();
+            // ids are freshly generated here, so the off-state is restored by INDEX, which is
+            // the contract both the saved file and the Python side use
+            disabledIds = new Set();
+            if (studio && Array.isArray(studio.disabled)) {
+                for (const i of studio.disabled) if (state.items[i]) disabledIds.add(state.items[i].id);
+            }
+            selected = state.items.length ? state.items[0].id : null;
+            fillSummaryFields(); fillCanvasType(); syncRes(); commit(); renderAll();
         }
-
-        function renderAll() { renderBoxes(); renderList(); }
 
         // ---------------------------------------------------------------- keys
         document.addEventListener("keydown", (ev) => {
             if (!host.isConnected) return;
-            const inField = /TEXTAREA|INPUT/.test(document.activeElement?.tagName || "");
-            if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z" && !inField) { ev.preventDefault(); ev.shiftKey ? redo() : undo(); }
+            const ae = document.activeElement || {};
+            const inField = /TEXTAREA|INPUT|SELECT/.test(ae.tagName || "");
+            if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "z") {
+                if (inField && !ev.shiftKey) return;         // let the field undo its own text
+                ev.preventDefault(); ev.shiftKey ? redo() : undo(); return;
+            }
+            if ((ev.ctrlKey || ev.metaKey) && ev.key.toLowerCase() === "y") { ev.preventDefault(); redo(); return; }
+            if (inField) return;
+            if ((ev.key === "Delete" || ev.key === "Backspace") && selected !== null) {
+                const it = byId(selected); if (!it) return;
+                ev.preventDefault();
+                state.items = state.items.filter(x => x.id !== selected);
+                disabledIds.delete(selected); selected = null;
+                commit(); renderAll();
+            } else if (ev.key === "Escape") { selected = null; renderAll(); }
         });
 
-        new ResizeObserver(() => { clampPan(); applyView(); renderBoxes(); }).observe(stageWrap);
-        lastSnapshot = snap();
+        paintNewType();
+        syncRes();
         renderAll(); doPush();
     }
 
-    const boot = () => { bootStudio("t2i"); bootStudio("i2i"); };
+    // A throw while mounting one tab must not cost the other tab (it did: an undefined variable
+    // in the box renderer killed both studios, silently, on every re-render), and it must be
+    // visible in the console instead of looking like "the extension does nothing".
+    const boot = () => {
+        for (const tab of ["t2i", "i2i"]) {
+            try { bootStudio(tab); }
+            catch (e) { console.error(`[MOSS Studio] cannot mount the ${tab} canvas: ${e && e.message}`, e); }
+        }
+    };
     const whenBody = (fn) => { if (document.body) return fn(); document.addEventListener("DOMContentLoaded", fn, { once: true }); };
+    // Forge injects extension JS in <head>; Gradio creates the host blocks later. Retry for a
+    // while in addition to the observer - the same belt as ideogram4_studio.
+    let tries = 0;
+    const iv = setInterval(() => { boot(); if (++tries > 40) clearInterval(iv); }, 1000);
     whenBody(() => {
         boot();
         // Gradio re-renders HTML blocks (accordion toggle, tab switch) and wipes injected DOM;
