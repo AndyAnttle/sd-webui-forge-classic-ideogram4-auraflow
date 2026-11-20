@@ -482,16 +482,28 @@ class LoadedModel:
     def model(self) -> "ModelPatcher":
         return self._model()
 
+    def _safe_model_stat(self, method, default=0):
+        # a failed forge load leaves this entry registered while its
+        # forge model has already been released (model=None); every later
+        # model switch would die here with "'NoneType' has no attribute"
+        if self.model is None:
+            return default
+        return getattr(self.model, method)()
+
     def model_memory(self):
-        return self.model.model_size()
+        return self._safe_model_stat("model_size")
 
     def model_loaded_memory(self):
-        return self.model.loaded_size()
+        return self._safe_model_stat("loaded_size")
 
     def model_offloaded_memory(self):
+        if self.model is None:
+            return 0
         return self.model.model_size() - self.model.loaded_size()
 
     def model_memory_required(self, device):
+        if self.model is None:
+            return 0
         if device == self.model.current_device:
             return self.model_offloaded_memory()
         else:
@@ -522,13 +534,21 @@ class LoadedModel:
         return False
 
     def model_unload(self, memory_to_free=None, unpatch_weights=True):
+        if self.model is None:
+            # never loaded (its load aborted) or already released: nothing to
+            # detach, but the entry must be reported as unloaded so the caller
+            # can drop it from current_loaded_models instead of probing it again
+            self.model_finalizer = None
+            self.real_model = None
+            return True
         if memory_to_free is not None:
             if memory_to_free < self.model.loaded_size():
                 freed = self.model.partially_unload(self.model.offload_device, memory_to_free)
                 if freed >= memory_to_free:
                     return False
         self.model.detach(unpatch_weights)
-        self.model_finalizer.detach()
+        if self.model_finalizer is not None:
+            self.model_finalizer.detach()
         self.model_finalizer = None
         self.real_model = None
         return True
@@ -604,6 +624,15 @@ def free_memory(memory_required: float, device: torch.device, keep_loaded: list[
         torch.xpu.synchronize()
 
     cleanup_models_gc()
+    # an entry whose ModelPatcher object is gone and whose real module is gone
+    # too cannot hold any memory; while it stayed registered, every later model
+    # switch probed it as a live model and died on "'NoneType' object has no
+    # attribute 'detach'/'model_size'". Entries whose real module is still alive
+    # stay: cleanup_models_gc() keeps tracking them as memory leaks.
+    for i in range(len(current_loaded_models) - 1, -1, -1):
+        _e = current_loaded_models[i]
+        if _e.model is None and (not _e.real_model or _e.real_model() is None):
+            current_loaded_models.pop(i)
     unloaded_model = []
     can_unload = []
     unloaded_models = []
@@ -612,23 +641,35 @@ def free_memory(memory_required: float, device: torch.device, keep_loaded: list[
         shift_model = current_loaded_models[i]
         if shift_model.device == device:
             if shift_model not in keep_loaded and not shift_model.is_dead():
-                can_unload.append((-shift_model.model_offloaded_memory(), sys.getrefcount(shift_model.model), shift_model.model_memory(), i))
+                can_unload.append((-shift_model.model_offloaded_memory(), sys.getrefcount(shift_model.model), shift_model.model_memory(), i, shift_model))
                 shift_model.currently_used = False
 
     for x in sorted(can_unload):
-        i = x[-1]
+        # the entry itself, not its index: unloading one model can drop the last
+        # reference to another model's real module, and that model's finalizer
+        # (cleanup_models) removes list entries while this loop runs, so any
+        # index taken before it is already stale — an already-detached entry
+        # stayed registered and every later model switch died on it.
+        shift_model = x[-1]
+        if not any(e is shift_model for e in current_loaded_models):
+            continue
         memory_to_free = None
         if not DISABLE_SMART_MEMORY:
             free_mem = get_free_memory(device)
             if free_mem > memory_required:
                 break
             memory_to_free = memory_required - free_mem
-        logger.debug(f"Unloading {current_loaded_models[i].model.model.__class__.__name__}")
-        if current_loaded_models[i].model_unload(memory_to_free):
-            unloaded_model.append(i)
+        if shift_model.model is not None:
+            logger.debug(f"Unloading {shift_model.model.model.__class__.__name__}")
+        if shift_model.model_unload(memory_to_free):
+            unloaded_model.append(shift_model)
 
-    for i in sorted(unloaded_model, reverse=True):
-        unloaded_models.append(current_loaded_models.pop(i))
+    for shift_model in reversed(unloaded_model):
+        for i, e in enumerate(current_loaded_models):
+            if e is shift_model:
+                current_loaded_models.pop(i)
+                unloaded_models.append(shift_model)
+                break
 
     if len(unloaded_model) > 0:
         soft_empty_cache()
