@@ -107,6 +107,7 @@
 /* the box list grows to the column height (matches the canvas) instead of a fixed window */
 .ms-list-card { flex: 1 1 auto; min-height: 220px; }
 .ms-list-card .ms-list { flex: 1 1 auto; max-height: none; }
+.ms-ic.on { color: var(--color-accent, #3b82f6); border-color: var(--color-accent, #3b82f6); }
 /* below ~700px (the Forge side column) everything stacks into ONE column at the
    full available width: canvas first, then the panels — never squeezed */
 @container ms (max-width: 700px) { .ms-main { grid-template-columns: 1fr; } }

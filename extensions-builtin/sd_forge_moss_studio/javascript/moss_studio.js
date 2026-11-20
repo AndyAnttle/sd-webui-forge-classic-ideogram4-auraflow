@@ -305,6 +305,7 @@
         <button class="ms-txt" id="ms-res-btn">1024×1024</button>
         <input type="number" id="ms-w" min="16" step="16" class="ms-num" title="width, written into the generation width">
         <input type="number" id="ms-h" min="16" step="16" class="ms-num" title="height, written into the generation height">
+        <button class="ms-ic" id="ms-res-swap" title="swap width and height">&#8646;</button>
         <span class="ms-aspects" id="ms-aspects">${ASPECT_RATIOS.map(r => `<button class="ms-achip" data-ratio="${r}">${r}</button>`).join("")}</span>
       </div>
       <div class="ms-stage" id="ms-stage" tabindex="0">
@@ -365,6 +366,19 @@
         }
         wIn.addEventListener("change", () => applyRes(wIn.value, hIn.value));
         hIn.addEventListener("change", () => applyRes(wIn.value, hIn.value));
+        // same swap control as the reference studio: portrait<->landscape keeps the boxes'
+        // relative layout mirrored along the swapped axis
+        q("#ms-res-swap", host).addEventListener("click", () => {
+            // transpose the frame: x runs along the old height, y mirrors along the old width,
+            // so every box stays inside the new frame and keeps its relative arrangement
+            const W = state.width, H = state.height;
+            if (W === H) return;
+            state.items.forEach(it => {
+                const [x1, y1, x2, y2] = it.bbox;
+                it.bbox = [y1, W - x2, y2, W - x1];
+            });
+            applyRes(H, W);
+        });
         host.addEventListener("click", (ev) => {
             const chip = ev.target.closest ? ev.target.closest(".ms-achip") : null;
             if (!chip) return;
@@ -753,6 +767,8 @@
                 disabledIds = new Set(Array.isArray(studio.disabledIds) ? studio.disabledIds : []);
             }
             state.width = d.width || state.width; state.height = d.height || state.height;
+            state.bbox_coord_space = d.bbox_coord_space || "abs";
+            state.bbox_format = d.bbox_format || "xyxy";
             state.summary = { caption: d.summary.caption, meta: (d.summary.meta || []).join(", "), palette: (d.summary.palette || []).join(", "), canvas: d.summary.canvas || "single" };
             state.items = (d.items || []).map(it => ({
                 id: nid(), label: LABELS.includes(it.label) ? it.label : "object",
