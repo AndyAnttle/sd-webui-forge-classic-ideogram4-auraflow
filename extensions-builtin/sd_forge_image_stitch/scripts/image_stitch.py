@@ -8,10 +8,41 @@ from modules import images, scripts, sd_models
 from modules.api import api
 from modules.processing import StableDiffusionProcessing, StableDiffusionProcessingTxt2Img, logger
 from modules.sd_samplers_common import images_tensor_to_samples
-from modules.shared import device, opts
+from modules.shared import config_filename, device, opts
 from modules.ui_components import FormRow, InputAccordion
+from modules_forge.presets import PresetArch
 
 _edit = "Flux.1-Kontext, Flux.2-Klein, Qwen-Image-Edit, Qwen-Image-2.1, Anima Edit, Krea2 Edit"
+
+# reference editing for these presets is gated by a Settings switch; opening this accordion turns
+# the matching switch on, closing it turns it back off, so "I am using a reference" is the only
+# state the user has to think about. Presets whose reference path has no gate (Kontext, Klein,
+# Qwen, Anima, MOSS) are deliberately absent: their reference works without a second switch.
+reference_opt_for_preset: dict[str, str] = {PresetArch.krea.name: "krea2_do_reference"}
+
+
+def sync_reference_opt(enabled: bool):
+    """Mirror the accordion state into the reference switch of the current preset.
+
+    Opening the block turns the switch on (a reference would otherwise sit there doing nothing),
+    closing it turns the switch off (with the switch left on, an img2img init image is taken as a
+    reference instead of a regular img2img input). opts.set() runs the registered onchange
+    callback, which drops any cached ref_latents, so no half-applied reference state survives the
+    toggle. Presets not in the map are untouched.
+    """
+
+    key = reference_opt_for_preset.get(str(opts.forge_preset))
+    if key is None:
+        return
+
+    if not opts.set(key, bool(enabled)):
+        return
+
+    try:
+        opts.save(config_filename)
+    except RuntimeError:
+        pass  # settings are frozen ; the in-memory value still governs this session
+
 
 t2i_info = f"""
 For <span title="{_edit}"><b><ins>Edit Models</ins></b></span>: Use in <b>txt2img</b> to achieve the effect of empty latent with custom resolution<br>
@@ -101,6 +132,17 @@ class ImageStitch(scripts.Script):
                 info="reduce VRAM usage during encoding ; apply to all reference images ; set to 0 for no limit",
             )
 
+        def on_toggle(checked: bool) -> None:
+            sync_reference_opt(checked)
+
+        enable.change(
+            fn=on_toggle,
+            inputs=[enable],
+            outputs=[],
+            queue=False,
+            show_progress=False,
+        )
+
         def _upload(gallery: list[tuple[Image.Image, str]], image: Image.Image):
             if not image:
                 return [gr.skip(), gr.skip()]
@@ -162,6 +204,12 @@ class ImageStitch(scripts.Script):
         p.sd_model.clear_references()
 
     def process(self, p: StableDiffusionProcessing, enable: bool, references: list[str | tuple[Image.Image, str]], max_dim: int):
+        if dynamic_args.can_reference():
+            # safety net: an open block with the gate off is the confusing state this feature
+            # exists to remove, and the Settings checkbox can still hand back a stale value
+            # ("Apply settings" re-sends every settings component). The block is the intent.
+            sync_reference_opt(bool(enable))
+
         if not (enable and references and dynamic_args.can_reference()):
             if ImageStitch.cached_parameters is None:
                 return
