@@ -152,7 +152,12 @@
 /* fields */
 .ms-f { display: flex; flex-direction: column; gap: 3px; font-size: 11px; opacity: .9; }
 .ms-r { display: inline-flex; align-items: center; gap: 4px; font-size: 11px; opacity: .8; }
-.ms-li-f, .ms-li input[type="text"], .ms-f textarea, .ms-f input, .ms-nums input, .ms-num, .ms-side select {
+/* Specificity is not shared between the parts of a comma list: a bare class (.ms-li-f, .ms-num)
+   loses to the app theme's rules for plain inputs, and the field renders white on a dark theme -
+   measured in the live page, not guessed. Every field rule therefore names its studio parent. */
+.ms-li .ms-li-f, .ms-li input[type="text"], .ms-li input[type="number"],
+.ms-side .ms-f textarea, .ms-side .ms-f input, .ms-side select,
+.ms-main .ms-num, .ms-nums input {
     background: rgba(18,20,24,.45); backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
     color: var(--body-text-color, #ddd);
     border: 1px solid var(--input-border-color, #555); border-radius: 5px; padding: 5px 6px;
@@ -160,6 +165,10 @@
 }
 .ms-li textarea, .ms-li input[type="text"], .ms-f textarea, .ms-f input { width: 100%; }
 .ms-li-f { resize: none; overflow: hidden; }
+/* the model format needs a description on EVERY item (text items included). A missing one is
+   marked here and named in the status line instead of being filled in behind the user's back.
+   Same specificity level as the field rule above, so the border color actually wins. */
+.ms-li textarea.ms-miss, .ms-li input.ms-miss { border-color: var(--color-accent-red, #f87171); }
 /* the exact-characters field of a text box is visually distinct */
 .ms-li-text { font-weight: 600; }
 .ms-li textarea:focus, .ms-li input:focus, .ms-f textarea:focus, .ms-f input:focus, .ms-num:focus {

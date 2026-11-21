@@ -22,7 +22,6 @@
 
     const q = (sel, root) => (root || document).querySelector(sel);
     const qAll = (sel, root) => Array.from((root || document).querySelectorAll(sel));
-    const esc = (s) => String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
     const clamp = (v, lo, hi) => Math.min(hi, Math.max(lo, v));
     const round16 = (v) => Math.max(16, Math.round(v / 16) * 16);
     const hexRgba = (hex, a) => {
@@ -114,14 +113,10 @@
             const saved = JSON.parse(localStorage.getItem(LS_KEY) || "null");
             if (saved && Array.isArray(saved.items)) {
                 state = Object.assign(state, saved);
-                const st = saved.studio || {};
-                showLabels = st.showLabels !== false;
-                // older drafts stored indices; map them to the ids they pointed at
-                if (Array.isArray(st.disabledIds)) disabledIds = new Set(st.disabledIds);
-                else if (Array.isArray(st.disabled)) disabledIds = new Set(st.disabled.map(i => (state.items[i] || {}).id).filter(Boolean));
                 restored = true;
             }
         } catch { }
+        if (!Array.isArray(state.items)) state.items = [];
 
         // first run: the studio follows the tab's current size. Once it has been configured it
         // keeps its own choice, and any change there is written back into the tab sliders.
@@ -131,8 +126,24 @@
 
         let nextId = 1;
         const nid = () => (nextId++);
-        for (const it of state.items) if (it.id >= nextId) nextId = it.id + 1;
-        state.items.forEach(it => { if (!it.id) it.id = nid(); });
+        // An older build keyed items with "_id" and stored the off-state as INDEXES. Normalize
+        // the ids FIRST: the index mapping below reads them, so doing it the other way round
+        // silently loses which boxes the user had switched off.
+        for (const it of state.items) {
+            if (it.id === undefined && it._id !== undefined) it.id = it._id;
+            delete it._id;                       // do not keep the legacy key alive
+            if (typeof it.id !== "number" || it.id < 1) it.id = 0;
+            if (it.id >= nextId) nextId = it.id + 1;
+        }
+        for (const it of state.items) if (!it.id) it.id = nid();
+        if (restored) {
+            const st = state.studio || {};
+            showLabels = st.showLabels !== false;
+            if (Array.isArray(st.disabledIds)) disabledIds = new Set(st.disabledIds);
+            else if (Array.isArray(st.disabled))
+                disabledIds = new Set(st.disabled.map(i => (state.items[i] || {}).id).filter(x => x));
+        }
+        delete state.studio;                     // UI state never belongs to the draft
 
         let selected = null;                     // item id
         let newType = "object";                  // what a drawn / added box becomes
@@ -176,19 +187,24 @@
         // ---------------------------------------------------------------- output (the data channel)
         let pushTimer = null;
         function push() { clearTimeout(pushTimer); pushTimer = setTimeout(doPush, 150); }
+        // The Python side reads "studio.disabled" as INDICES into items, so indices are
+        // recomputed here from ids - the UI never stores them by position. The SAME block goes
+        // into the state channel, save/open and localStorage: a file written by "save" must be
+        // readable by "open", and ids alone are useless after a load (ids get regenerated).
+        function studioBlock() {
+            return { disabled: state.items.map((it, i) => on(it) ? -1 : i).filter(i => i >= 0),
+                     disabledIds: [...disabledIds], showLabels };
+        }
         function doPush() {
-            // the Python side reads "studio.disabled" as INDICES into items, so indices are
-            // recomputed here from ids - the UI never stores them by position
             const out = {
                 width: state.width, height: state.height,
                 bbox_coord_space: "abs", bbox_format: "xyxy",
                 summary: cleanSummary(),
                 items: state.items.map(cleanItem),
-                studio: { disabled: state.items.map((it, i) => on(it) ? -1 : i).filter(i => i >= 0),
-                          disabledIds: [...disabledIds], showLabels },
+                studio: studioBlock(),
             };
             setStudioState(tab, out);
-            try { localStorage.setItem(LS_KEY, JSON.stringify(Object.assign({}, state, { studio: { disabledIds: [...disabledIds], showLabels } }))); } catch { }
+            try { localStorage.setItem(LS_KEY, JSON.stringify(Object.assign({}, state, { studio: studioBlock() }))); } catch { }
             updateStatus(); updateCounts();
         }
         function cleanSummary() {
@@ -199,6 +215,11 @@
             return s;
         }
         function cleanItem(it) {
+            // no invented fallback here: the official compiler requires a nonempty caption on
+            // EVERY item, text items included (compiler.py fields(..., required={"label","caption",
+            // "bbox"})). Inventing one would silently change what the model is told, so an empty
+            // description is surfaced in the UI instead (the row shows ms-miss, the status line
+            // quotes the compiler).
             const o = { label: it.label, caption: String(it.caption || ""), bbox: it.bbox.map(v => Math.round(v)) };
             if (it.label === "text" || it.text) o.text = it.text;
             const tags = splitList(it.tags); if (tags.length) o.tags = tags;
@@ -606,7 +627,9 @@
             });
             row.appendChild(nums);
 
-            const cap = h("textarea", { class: "ms-li-f", rows: "1", placeholder: "what it looks like", value: it.caption });
+            // the format requires a description on every item, text items included - a missing one
+            // is marked, not silently filled in
+            const cap = h("textarea", { class: "ms-li-f" + (String(it.caption || "").trim() ? "" : " ms-miss"), rows: "1", placeholder: "what it looks like (required)", value: it.caption });
             cap.addEventListener("input", () => { it.caption = cap.value; autoGrow(cap); const b = boxRefs.get(it.id); if (b) renderBoxTag(b, it); syncSnip(row, it); });
             cap.addEventListener("change", () => commit());
             row.appendChild(cap); addGrowable(cap);
@@ -723,7 +746,7 @@
                 } catch (e) { setStatus(`cannot import: ${e.message}`, "bad"); }
             }
             else if (act === "save") {
-                const blob = new Blob([JSON.stringify(Object.assign({}, state, { studio: { disabledIds: [...disabledIds], showLabels } }), null, 2)], { type: "application/json" });
+                const blob = new Blob([JSON.stringify(Object.assign({}, state, { studio: studioBlock() }), null, 2)], { type: "application/json" });
                 const url = URL.createObjectURL(blob);
                 const a = h("a", { href: url, download: "moss-layout.json" });
                 document.body.appendChild(a); a.click(); a.remove(); URL.revokeObjectURL(url);
@@ -752,9 +775,14 @@
             r.addEventListener("load", () => {
                 try {
                     const obj = JSON.parse(r.result);
-                    // save writes a draft (+ studio state); the port also accepts a compiled
-                    // layout prompt, so either file type loads
-                    loadDraft(decompilePrompt(obj, state.width, state.height), obj.studio);
+                    // "save" writes an editable DRAFT (+ our studio block). A compiled layout prompt
+                    // is a different shape (abs_centralized / yxyx) and needs the inverse port.
+                    // Feeding our own draft to that port would be wrong: it validates the COMPILED
+                    // contract, so a box the user has not described yet ("caption": "") - which a
+                    // draft may legitimately hold - would be rejected and the file unopenable.
+                    const isDraft = obj && typeof obj === "object" && !Array.isArray(obj)
+                        && Number.isFinite(obj.width) && Number.isFinite(obj.height) && Array.isArray(obj.items);
+                    loadDraft(isDraft ? obj : decompilePrompt(obj, state.width, state.height), obj.studio);
                     setStatus("draft loaded", "ok");
                 } catch (e) { setStatus(`cannot load file: ${e.message}`, "bad"); }
             });
@@ -769,7 +797,8 @@
             state.width = d.width || state.width; state.height = d.height || state.height;
             state.bbox_coord_space = d.bbox_coord_space || "abs";
             state.bbox_format = d.bbox_format || "xyxy";
-            state.summary = { caption: d.summary.caption, meta: (d.summary.meta || []).join(", "), palette: (d.summary.palette || []).join(", "), canvas: d.summary.canvas || "single" };
+            const sm = d.summary || {};
+            state.summary = { caption: sm.caption || "", meta: (sm.meta || []).join(", "), palette: (sm.palette || []).join(", "), canvas: sm.canvas || "single" };
             state.items = (d.items || []).map(it => ({
                 id: nid(), label: LABELS.includes(it.label) ? it.label : "object",
                 caption: it.caption || "", text: it.text || "",
