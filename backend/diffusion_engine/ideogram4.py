@@ -529,12 +529,23 @@ def _load_selected_encoder():
             if t.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
                 w = t.to(torch.float32)
                 scale = None
-                for sk in (f"{src}.weight_scale", f"{src}.weight_absmax"):
+                # fp8 files spell the per-tensor scale two ways, and real files use both:
+                #   "<name>.weight.weight_scale"  - appended to the weight key
+                #   "<name>.weight_scale"         - sibling of "<name>.weight", the HF/diffusers
+                #                                 and Comfy fp8_scaled convention (the int8/nf4
+                #                                 branch below already reads stats this way)
+                # Only the first was tried, so a scaled file loaded with its raw fp8 codes:
+                # measured with te_fp8_scale_applied.py - weights came out 500x too large
+                # (256 instead of the intended 0.5), silently, and the model produced garbage.
+                base = src[:-len(".weight")] if src.endswith(".weight") else src
+                for sk in (f"{src}.weight_scale", f"{base}.weight_scale",
+                           f"{src}.weight_absmax", f"{base}.weight_absmax"):
                     if sk in file_keys:
                         scale = f.get_tensor(sk).to(torch.float32)
                         break
                 if scale is not None:
                     w = w * scale.reshape(-1, *([1] * (w.dim() - 1)))
+                    debug_log(f"[Ideogram4] TE fp8 weight dequantized with {sk}")
                 t = w.to(torch.bfloat16)
             elif t.dtype in (torch.int8, torch.uint8):
                 # two int-width formats:
