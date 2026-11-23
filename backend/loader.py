@@ -669,7 +669,10 @@ def replace_state_dict(sd: dict[str, torch.Tensor], asd: dict[str, torch.Tensor]
     #   chain - otherwise the file is misrouted by the VL branches. Guarded to
     #   the Ideogram4 guess: Qwen-Image-2.1 uses the same file format and DOES
     #   need its visual tower keys (Qwen3VL 8b branch).
-    if getattr(guess, "huggingface_repo", "") == "Ideogram4" and "model.layers.0.post_attention_layernorm.weight" in asd and any(k.startswith("model.visual.") for k in asd):
+    if getattr(guess, "huggingface_repo", "") == "Ideogram4" and (
+        "model.layers.0.post_attention_layernorm.weight" in asd
+        or "model.language_model.layers.0.post_attention_layernorm.weight" in asd
+    ) and any(k.startswith("model.visual.") for k in asd):
         asd = {k: v for k, v in asd.items() if not (k.startswith("model.visual.") or k.startswith("lm_head."))}
 
     #   Qwen3-VL text-encoder files exported WITHOUT the root `model.` prefix
@@ -681,6 +684,23 @@ def replace_state_dict(sd: dict[str, torch.Tensor], asd: dict[str, torch.Tensor]
         and "model.visual.deepstack_merger_list.0.norm.weight" not in asd
     ):
         asd = state_dict_prefix_replace(asd, {"language_model.": "model.language_model.", "visual.": "model.visual."})
+
+    #   Qwen3-VL text tower exported ALONE, keeping the pipeline layout
+    #   (`model.language_model.*`, no vision tower, no `model.*` keys) - what HF repacks
+    #   of Qwen3-VL-8B text encoders ship. The branch chain below recognizes the
+    #   `model.layers.*` layout only, so such a file matched no branch and reached the
+    #   component loader empty ("You do not have Qwen3-VL state dict!"). Drop the
+    #   language_model level; the result is the same layout as the Comfy/text-tower
+    #   exports that already route correctly.
+    #   Files WITH a vision tower (Qwen-Image-2.1 pipeline exports) are left alone -
+    #   they need the Qwen3VL 8b branch that keeps the visual keys.
+    if (
+        "model.language_model.layers.0.self_attn.q_norm.weight" in asd
+        and "model.layers.0.self_attn.q_norm.weight" not in asd
+        and "model.language_model.layers.0.linear_attn.A_log" not in asd
+        and not any(k.startswith("model.visual.") or k.startswith("visual.") for k in asd)
+    ):
+        asd = state_dict_prefix_replace(asd, {"model.language_model.": "model."})
 
     #   flux 2
     if "decoder.post_quant_conv.weight" in asd:
