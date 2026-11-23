@@ -383,6 +383,64 @@ def _ideogram_te_config_dir():
                        "added_tokens.json", "special_tokens_map.json"],
     )
 
+# A TE weight file may key the same text tower several ways. All three below occur in files
+# that are actually used with this engine (measured with
+# Artifacts/test_harness/ideogram_te_prefix_coverage.py over the real install):
+#   ""                       - a text-tower-only export, e.g. qwen3vl_text_encoder_abliterated
+#   "model."                 - a full Qwen3VL checkpoint (lm_head/visual stripped by us)
+#   "language_model." / "model.language_model." - a full Qwen3VLModel pipeline export
+_TE_KEY_PREFIXES = ("", "model.", "language_model.", "model.language_model.")
+
+
+def _te_resolve_key_prefix(file_keys, param_names, weight_file):
+    """Return the prefix a TE file uses to key the Qwen3-VL text tower, or raise.
+
+    The loader used to try only `<name>` and `model.<name>` and `continue` on a miss. An
+    unmatched parameter keeps its constructor value, so a file in a layout it did not know
+    (e.g. the pipeline export, keyed `model.language_model.`) loaded as a **randomly
+    initialized encoder** and reported success — measured with
+    Artifacts/test_harness/ideogram_te_prefix_ab.py: a fixture carrying 0.75/0.25 reached
+    the model as 1.0/1.0 - the initializer values - with no error at all. Failing loudly is
+    better than generating garbage.
+
+    The prefix with the most hits wins rather than the first that hits anything: a file that
+    happens to carry one bare key alongside a prefixed tower must not be read as bare, which
+    would leave almost every layer at its initializer value.
+    """
+    names = list(param_names)
+    best, best_hits = None, 0
+    for pre in _TE_KEY_PREFIXES:
+        hits = sum(1 for n in names if pre + n in file_keys)
+        if hits > best_hits:
+            best, best_hits = pre, hits
+    if best is None:
+        raise ValueError(
+            f"[Ideogram4] the selected text encoder has no parameter names matching the "
+            f"Ideogram Qwen3-VL text tower: {weight_file}. Its keys start with "
+            f"{sorted({k.split('.')[0] for k in file_keys})[:4]}... A file meant for "
+            f"another architecture (or a GGUF/ComfyUI-only export) cannot be used here; "
+            f"loading it would leave every layer randomly initialized.")
+    return best
+
+
+def _te_check_param_shape(src, t, p, weight_file):
+    """Reject a file tensor that cannot be this model parameter.
+
+    Names alone do not identify the architecture: a Gemma TE keys its decoder layers the same
+    way (model.layers.N...) and passes the name check - measured, it matches 398/398 names
+    while its embed table is 262208x3840 against our 151936x4096.
+
+    uint8 is exempt: that is the packed bitsandbytes nf4/fp4 format, stored flat at half a
+    byte per value, so its on-disk shape says nothing (measured on a real nf4 TE: 146/398
+    shapes match, all 252 packed tensors do not). Those are dequantized by the caller.
+    """
+    if t.dtype != torch.uint8 and tuple(t.shape) != tuple(p.shape):
+        raise ValueError(
+            f"[Ideogram4] the selected text encoder is not an Ideogram Qwen3-VL text "
+            f"tower: '{src}' has shape {tuple(t.shape)} in {weight_file}, expected "
+            f"{tuple(p.shape)}.")
+
+
 def _load_selected_encoder():
     """Build the HF Qwen3VLTextModel from the TE file selected in Forge UI.
 
@@ -439,18 +497,35 @@ def _load_selected_encoder():
         torch.set_default_dtype(_prev_dtype)
     # Fill parameters one tensor at a time (lazy safetensors access, in-place).
     # No bulk dicts: peak RAM ~= model size (~15 GB), not 2-3x it.
-    params = dict(_QWEN3VL_MODEL.named_parameters())
+    # A TE weight file may key the same text tower several ways. All three below occur in
+    # files that are actually used with this engine (measured with
+    # Artifacts/test_harness/ideogram_te_local_key_layout.py):
+    #   ""                       - a text-tower-only export, e.g. qwen3vl_text_encoder_abliterated
+    #   "model."                 - a full Qwen3VL checkpoint (lm_head/visual stripped by us)
+    #   "language_model." / "model.language_model." - a full Qwen3VLModel pipeline export
+    # The old two-candidate list silently found NOTHING for the third layout, and because an
+    # unmatched parameter keeps its constructor value, the encoder then ran RANDOMLY
+    # INITIALIZED, without any error; see _te_resolve_key_prefix / _te_check_param_shape.
+    # NB: `te_params`/`key_prefix` are named apart from `prefix`/`params`, which the int8
+    # branch below reuses for its own per-tensor values in this same loop body.
+    te_params = dict(_QWEN3VL_MODEL.named_parameters())
     with safe_open(weight_file, framework="pt") as f:
         file_keys = set(f.keys())
-        for name, p in params.items():
-            src = None
-            for cand in (name, f"model.{name}"):
-                if cand in file_keys:
-                    src = cand
-                    break
-            if src is None:
-                continue  # buffers etc.: keep constructor value
+        key_prefix = _te_resolve_key_prefix(file_keys, te_params, weight_file)
+        if key_prefix:
+            debug_log(f"[Ideogram4] TE keys use the '{key_prefix}' prefix "
+                      f"({sum(1 for n in te_params if key_prefix + n in file_keys)}/{len(te_params)} matched)")
+        matched = 0
+        for name, p in te_params.items():
+            src = key_prefix + name
+            if src not in file_keys:
+                # a partial export (e.g. fine-tuned layers only) is legitimate and was already
+                # accepted, so this stays non-fatal - it is just worth seeing in the console
+                debug_log(f"[Ideogram4] TE file has no '{src}'; keeping the built-in value for it")
+                continue
+            matched += 1
             t = f.get_tensor(src)
+            _te_check_param_shape(src, t, p, weight_file)
             if t.dtype in (torch.float8_e4m3fn, torch.float8_e5m2):
                 w = t.to(torch.float32)
                 scale = None
@@ -519,7 +594,7 @@ def _load_selected_encoder():
                     del qw
             with torch.no_grad():
                 p.copy_(t.to(p.dtype))
-    debug_log("[Ideogram4] TE weights filled in-place (no bulk copies)")
+    debug_log(f"[Ideogram4] TE weights filled in-place ({matched}/{len(te_params)} parameters, no bulk copies)")
     _QWEN3VL_MODEL = _QWEN3VL_MODEL.to(torch.bfloat16)
     _QWEN3VL_MODEL.eval()
     _QWEN3VL_SOURCE = weight_file
