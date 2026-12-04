@@ -229,7 +229,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
             config = CLIPTextConfig.from_pretrained(config_path)
 
             with no_init_weights():
-                with using_forge_operations(device=memory_management.cpu, dtype=memory_management.text_encoder_dtype(), manual_cast_enabled=True, sd_dtype=state_dict_dtype):
+                with using_forge_operations(device=memory_management.cpu, dtype=memory_management.text_encoder_dtype(weight_dtype=state_dict_dtype), manual_cast_enabled=True, sd_dtype=state_dict_dtype):
                     model = IntegratedCLIP(CLIPTextModel, config, add_text_projection=True)
 
             load_state_dict(model, state_dict, ignore_errors=["transformer.text_projection.weight", "transformer.text_model.embeddings.position_ids", "logit_scale"], log_name=cls_name)
@@ -242,7 +242,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
             config = read_arbitrary_config(config_path)
 
             quant_config = detect_quantization(state_dict)
-            storage_dtype = _detect_dtype("Qwen2.5", memory_management.text_encoder_dtype(), quant_config)
+            storage_dtype = _detect_dtype("Qwen2.5", memory_management.text_encoder_dtype(weight_dtype=state_dict_dtype), quant_config)
 
             if storage_dtype == "gguf":
                 with no_init_weights():
@@ -263,7 +263,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
             config = read_arbitrary_config(config_path)
 
             quant_config = detect_quantization(state_dict)
-            storage_dtype = _detect_dtype("Gemma2", memory_management.text_encoder_dtype(), quant_config)
+            storage_dtype = _detect_dtype("Gemma2", memory_management.text_encoder_dtype(weight_dtype=state_dict_dtype), quant_config)
 
             if storage_dtype == "gguf":
                 with no_init_weights():
@@ -392,7 +392,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
                 _h3_gguf = h3.before_text_encoder_build(state_dict)
 
             quant_config = detect_quantization(state_dict)
-            storage_dtype = _detect_dtype("Qwen3", memory_management.text_encoder_dtype(), quant_config)
+            storage_dtype = _detect_dtype("Qwen3", memory_management.text_encoder_dtype(weight_dtype=state_dict_dtype), quant_config)
 
             if storage_dtype == "gguf":
                 with no_init_weights():
@@ -429,7 +429,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
             from backend.nn.llm.llama import Qwen35_9B
 
             quant_config = detect_quantization(state_dict)
-            storage_dtype = _detect_dtype("Qwen3.5", memory_management.text_encoder_dtype(), quant_config)
+            storage_dtype = _detect_dtype("Qwen3.5", memory_management.text_encoder_dtype(weight_dtype=state_dict_dtype), quant_config)
 
             if storage_dtype == "gguf":
                 with no_init_weights():
@@ -469,7 +469,7 @@ def load_huggingface_component(guess, component_name, lib_name, cls_name, repo_p
             config = read_arbitrary_config(config_path)
 
             quant_config = detect_quantization(state_dict)
-            storage_dtype = _detect_dtype("T5XXL", memory_management.text_encoder_dtype(), quant_config)
+            storage_dtype = _detect_dtype("T5XXL", memory_management.text_encoder_dtype(weight_dtype=state_dict_dtype), quant_config)
 
             if storage_dtype == "gguf":
                 with no_init_weights():
