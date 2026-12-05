@@ -196,7 +196,7 @@ def register(options_templates: dict):
     for arch in PresetArch:
         name = arch.name
 
-        if name in cmd_opts.disable_preset:
+        if name in (getattr(cmd_opts, "disable_preset", None) or []):
             continue
 
         options_templates.update(
