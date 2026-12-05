@@ -106,6 +106,11 @@ def cond_equal_size(c1, c2):
 def can_concat_cond(c1, c2):
     if not shared.batch_cond_uncond:
         return False
+    # MiniMax H3 packs the prompt into its own token sequence and its transformer only accepts a
+    # batch size of 1, so its prompt and negative prompt must run as separate calls even when the
+    # two conditions happen to have the same shape
+    if getattr(shared.sd_model, "is_h3", False):
+        return False
     if c1.batch_indices != c2.batch_indices:
         return False
     if any(ref.shape[0] > 1 for ref in dynamic_args.ref_latents):
