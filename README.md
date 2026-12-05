@@ -259,15 +259,40 @@ The name "Forge" is inspired by "Minecraft Forge". This project aims to become t
 > [!Note]
 > The items below are this fork's own additions on top of Neo; they are documented to keep the difference with upstream explicit.
 > Bug-fix history is kept in [Releases](../../releases) (each entry lists the upstream issue number it addresses).
+> Base: upstream **Neo 2.33** (window 2.31 → 2.33 adopted).
 
 - [X] **Ideogram 4 Studio: colors and object management**
     - `+` next to the object palette opens the system color picker; a color is added only when the picker is confirmed (**OK**), not while browsing it
     - `✕` in the object editor deletes the selected object (previously only possible from the canvas)
     - the palette is limited to **5 colors per object** (the model's limit) and duplicates are dropped on restore
+- [X] **MOSS Studio** — layout and edit studio for `Moss-Image` inside the generation tab
+    - a canvas for layout boxes (draw, move, resize, per-object palette) and an edit-region mode, both compiled to the prompt by the official OpenMOSS compiler
+    - draft files and `localStorage` share one state shape, so a draft reopened later compiles to the same prompt
+- [X] **MiniMax H3 — native engine, not an extension**
+    - the whole engine (DiT, video and audio VAEs, 32B text encoder, streaming decode) lives in `backend/minimax_h3`; the built-in extension is only the panel
+    - the panel is an accordion that starts **closed**, and the script stays inert unless the `minimax-h3` preset is selected — before this gate the hooks ran for every model and could keep memory busy on unrelated presets
+    - prompt and negative prompt never share a batch: the transformer accepts batch size 1 only
+- [X] **ImageStitch ↔ preset reference switch**: opening the reference block turns the current preset's reference switch on, closing it turns it off (so a reference is not silently ignored, and a stale init image is not taken as a reference)
+- [X] **X/Y/Z VAE axis without model rebuild**: when the override VAE has the same latent interface as the live model (channels / ratio / normalization family, read from the state-dict header) only a new VAE module is built and patched in; files the model's own build branch rejects get an explicit per-cell message instead of a black cell
+- [X] **Text encoders: never silently random**
+    - the loader resolves the key layout (`<name>`, `model.`, `language_model.`, `model.language_model.`) by the largest parameter match and refuses a file whose tensor shapes do not fit the model
+    - fp8 checkpoints that store the per-tensor scale as a sibling key (`<name>.weight_scale`, the HF/Comfy convention) are dequantized properly instead of being loaded as raw codes
+    - a Qwen3-VL text encoder exported in the pipeline layout (`model.language_model.*`) is routed by the app, not only by the engine
+- [X] **Krea 2 Control-LoRA** built-in extension (depth / control LoRAs injected through the model's own VAE and first projection)
+- [X] **Ernie-Image is kept** even though upstream removed it — the engine, its Ministral3 encoder, detection and the `ernie` preset stay in this fork
 - [X] Restore **Stealth Infotext** (opt-in; upstream Neo removed it)
     - **Settings → Infotext → "Stealth infotext mode"**: `Alpha` / `RGB` / `None` (default `None` = identical to upstream behavior)
     - writes a gzip-compressed copy of the infotext into the least-significant bits of the image pixels; it survives re-encoding / copy-paste / re-upload that strip text metadata
     - reading side (`PNG Info`, drag-and-drop, `Read generation parameters`) recovers infotext from the pixels automatically when the standard metadata is gone; images with real transparency keep their alpha values (each alpha changes by at most 1/255)
+- [X] **Prompt Group Pre-Encode** built-in script
+    - appears as an accordion under **Scripts** in txt2img / img2img / inpaint; **disabled by default**
+    - pre-encodes the prompts of the upcoming batches in one pass while the text encoder is loaded, so batch generation (large models like Ideogram 4, where TE load costs minutes) encodes each prompt once instead of re-loading the TE per batch
+    - group size 2–32; stateful passes (Refiner, Hires pass, kontext/edit/reference engines, subseed variation) are skipped automatically; a failed pre-encode falls back to the normal per-batch encoding
+- [X] Memory-management fixes
+    - a never-loaded / unloaded model entry no longer crashes `cleanup_models()` and poisons every later generation
+    - `memory_required` activation estimate aligned with the current reference for flash-attention paths, so `int8` / `convrot` quantized checkpoints stay resident under Hires.fix instead of being force-offloaded (upstream issue #1537 scenario)
+    - `--int8-activation-budget [dtype,1byte]` CLI switch for fully-int8 (W8A8) models
+- [X] **Dependencies this fork now needs**: `gguf==0.19.0` (the loader imports the package directly) and `protobuf>=6` (older 4.x breaks `onnx`). Both are pinned in `requirements.txt`.
 - [X] **Prompt Group Pre-Encode** built-in script
     - appears as an accordion under **Scripts** in txt2img / img2img / inpaint; **disabled by default**
     - pre-encodes the prompts of the upcoming batches in one pass while the text encoder is loaded, so batch generation (large models like Ideogram 4, where TE load costs minutes) encodes each prompt once instead of re-loading the TE per batch
